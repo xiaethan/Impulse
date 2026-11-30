@@ -1,6 +1,6 @@
 # Screen
 
-CrowPanel 7 inch, DIS08070H. The USB port on this Mac is `/dev/cu.usbserial-210`.
+Freenove ESP32-S3 Display, 4.0 inch, model FNK0104 ([Amazon B0H6W1HJSG](https://www.amazon.com/dp/B0H6W1HJSG)). The glass is a 320×480 IPS panel on SPI, with 16 MB flash and 8 MB PSRAM. The USB port on this Mac is `/dev/cu.usbmodem2101`.
 
 `pio device monitor` does not choose a program. It only shows what was last uploaded. The sample replay is `display_out_test.cpp` still running on the board.
 
@@ -12,26 +12,35 @@ From `sensors/screen`:
 pio run -t upload
 ```
 
-That uploads `display_out.cpp`. The screen shows the last 15 seconds and waits for readings. A normal upload always selects this program. The replay upload is a separate command, below.
+That uploads `display_out.cpp`. The screen reads each raw sample from the oarlock and calculates the stroke: power, catch and finish, stroke rate, oar speed, slip, and drive and recovery. Power is the current stroke. Acceleration is the boat's forward acceleration as it happens, with the oar's rotation taken out of the IMU. A normal upload always selects this program. The replay upload is a separate command, below.
 
-## Live oarlock on the screen
+## Wi-Fi link
 
-Plug in the oarlock and the screen. From `sensors/screen`:
+Power the oarlock first. It hosts a network named `Oarlock-Server`, password `password123`, at `192.168.4.1`. The screen joins that network and reads each sample from `http://192.168.4.1/data`. The chart draws those readings.
+
+Upload the oarlock, then the screen:
 
 ```bash
-python3 live.py
+cd sensors/oarlock && pio run -t upload
+cd sensors/screen && pio run -t upload
 ```
-
-That terminal is the oarlock monitor. Each raw reading is copied to the screen.
-
-Leave the screen port closed. Do not run `pio device monitor` in this folder while `live.py` is running, and do not run `pio device monitor` in `sensors/oarlock` either. The oarlock port can only be open in one place, and `live.py` is that place.
 
 ## Play the saved recording
 
 From `sensors/screen`:
 
 ```bash
-pio run -e crowpanel_7_replay -t upload
+pio run -e freenove_s3_replay -t upload
 ```
 
 The board then plays the stored `esp32_test` rows on its own. Reset it to play them again. To return to the live chart, run `pio run -t upload`.
+
+## Simulator
+
+From `tests/simulator`:
+
+```bash
+python3 serve.py
+```
+
+That compiles `src/chart.cpp` and `src/display_out.cpp` and opens [http://127.0.0.1:8765](http://127.0.0.1:8765). The page is the frame those files draw, at the 480×320 size in `include/config.h`. Save a change to either file and the preview rebuilds. Stop it with Ctrl-C.

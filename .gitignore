@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 /image_db/
+/test_data_db/
 
 # PlatformIO
 sensors/oarlock/.vscode/.browse.c_cpp.db*
@@ -10,3 +11,21 @@ sensors/oarlock/.vscode/launch.json
 sensors/oarlock/.vscode/ipch
 sensors/oarlock/.pio/
 sensors/oarlock/compile_commands.json
+sensors/screen/.vscode/.browse.c_cpp.db*
+sensors/screen/.vscode/c_cpp_properties.json
+sensors/screen/.vscode/launch.json
+sensors/screen/.vscode/ipch
+sensors/screen/.pio/
+sensors/screen/compile_commands.json
+tests/simulator/build/
+tests/simulator/third_party/
+
+# Recorded oarlock rows played by tests/display_out_test.cpp
+sensors/screen/include/replay_samples.h
+
+# STL files
+*.stl
+
+# perf_oarlock and test directory
+sensors/oarlock/perf_oarlock
+tests/*

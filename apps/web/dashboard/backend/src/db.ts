@@ -106,6 +106,13 @@ export async function migrate() {
       PRIMARY KEY (boat_id, seat_number)
     );
 
+    ALTER TABLE boat_seats ADD COLUMN IF NOT EXISTS screen_id text;
+    CREATE UNIQUE INDEX IF NOT EXISTS boat_seats_screen_id_key
+      ON boat_seats (screen_id)
+      WHERE screen_id IS NOT NULL;
+    COMMENT ON COLUMN boat_seats.screen_id IS
+      'Oarlock pairing ID connected to this seat. An oarlock can be connected to only one seat.';
+
     INSERT INTO boat_seats (boat_id, seat_number, rower_name)
     SELECT boats.id, seat.n, ''
     FROM boats
@@ -149,20 +156,26 @@ export async function migrate() {
       WHEN duplicate_object THEN NULL;
     END $$;
 
-    -- Append-only sensor stream. session_id + sampled_at is the lookup for a piece.
-    CREATE TABLE IF NOT EXISTS raw_sensor_data (
+    DROP TABLE IF EXISTS raw_sensor_data;
+
+    -- One row per oarlock sample, 20 Hz, before any stroke is computed.
+    -- angle is degrees from square: negative at the catch, positive at the finish.
+    -- accel_* is g and gyro_* is degrees/second, in the boat frame on the oarlock.
+    CREATE TABLE IF NOT EXISTS raw_data_simulation (
       id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-      session_id uuid NOT NULL REFERENCES practice_sessions (id) ON DELETE CASCADE,
-      user_id uuid NOT NULL REFERENCES users (id) ON DELETE CASCADE,
       sampled_at timestamptz NOT NULL,
-      strain_raw integer NOT NULL,
-      footboard_raw integer NOT NULL,
-      encoder_counts integer NOT NULL,
-      UNIQUE (session_id, sampled_at)
+      raw_value integer NOT NULL,
+      angle double precision NOT NULL,
+      accel_x double precision NOT NULL,
+      accel_y double precision NOT NULL,
+      accel_z double precision NOT NULL,
+      gyro_x double precision NOT NULL,
+      gyro_y double precision NOT NULL,
+      gyro_z double precision NOT NULL
     );
 
-    CREATE INDEX IF NOT EXISTS raw_sensor_data_user_time_idx
-      ON raw_sensor_data (user_id, sampled_at);
+    CREATE INDEX IF NOT EXISTS raw_data_simulation_sampled_at_idx
+      ON raw_data_simulation (sampled_at);
 
     CREATE TABLE IF NOT EXISTS telemetry (
       id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -204,5 +217,34 @@ export async function migrate() {
       avg_stroke_rate double precision NOT NULL,
       PRIMARY KEY (session_id, user_id)
     );
+
+    CREATE TABLE IF NOT EXISTS esp32_test (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      recorded_at timestamptz NOT NULL DEFAULT now(),
+      raw_value integer NOT NULL
+    );
+
+    ALTER TABLE esp32_test ADD COLUMN IF NOT EXISTS angle double precision;
+
+    CREATE INDEX IF NOT EXISTS esp32_test_recorded_at_idx
+      ON esp32_test (recorded_at DESC);
+
+    CREATE TABLE IF NOT EXISTS device_samples (
+      id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+      screen_id text NOT NULL,
+      t_ms bigint NOT NULL,
+      raw_value integer NOT NULL,
+      angle double precision NOT NULL,
+      accel_x double precision NOT NULL,
+      accel_y double precision NOT NULL,
+      accel_z double precision NOT NULL,
+      gyro_x double precision NOT NULL,
+      gyro_y double precision NOT NULL,
+      gyro_z double precision NOT NULL,
+      received_at timestamptz NOT NULL DEFAULT now()
+    );
+
+    CREATE INDEX IF NOT EXISTS device_samples_screen_time_idx
+      ON device_samples (screen_id, t_ms);
   `);
 }

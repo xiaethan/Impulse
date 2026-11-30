@@ -1,0 +1,10 @@
+.git
+.DS_Store
+**/.DS_Store
+**/node_modules
+**/dist
+**/.pio
+**/.vscode
+.aws-emulator
+**/.env
+*.pem

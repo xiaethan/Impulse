@@ -3,92 +3,83 @@
 
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>
-#include <lgfx/v1/platforms/esp32s3/Bus_RGB.hpp>
-#include <lgfx/v1/platforms/esp32s3/Panel_RGB.hpp>
 
 #include "chart.h"
 #include "config.h"
+#include "screen_ui.h"
 
-/* CrowPanel 7.0 (DIS08070H): 800x480 RGB panel, backlight on GPIO2.
-   USB-C is a CH340 on UART0, so Serial is the monitor port. */
+/* Freenove FNK0104, 4.0 inch: ST7796 on SPI.
+   SCLK 12, MOSI 11, MISO 13, CS 10, DC 46, backlight 45 (high = on).
+   Reset is shared with the ESP32-S3. */
 
 class LGFX : public lgfx::LGFX_Device
 {
-  lgfx::Bus_RGB _bus_instance;
-  lgfx::Panel_RGB _panel_instance;
-  lgfx::Light_PWM _light_instance;
+#if defined(SCREEN_SIM)
+  /* Same drawing commands as the board. The panel is only here so init
+     succeeds; the sprite is what the browser shows. */
+  struct HostPanel : public lgfx::Panel_NULL
+  {
+    bool init(bool) override { return true; }
+  } _panel_instance;
+
+public:
+  LGFX(void)
+  {
+    auto cfg = _panel_instance.config();
+    cfg.memory_width = SCREEN_WIDTH;
+    cfg.memory_height = SCREEN_HEIGHT;
+    cfg.panel_width = SCREEN_WIDTH;
+    cfg.panel_height = SCREEN_HEIGHT;
+    _panel_instance.config(cfg);
+    setPanel(&_panel_instance);
+  }
+#else
+  lgfx::Bus_SPI _bus_instance;
+  lgfx::Panel_ST7796 _panel_instance;
 
 public:
   LGFX(void)
   {
     {
       auto cfg = _bus_instance.config();
-      cfg.panel = &_panel_instance;
-
-      cfg.pin_d0 = GPIO_NUM_15;  // B0
-      cfg.pin_d1 = GPIO_NUM_7;   // B1
-      cfg.pin_d2 = GPIO_NUM_6;   // B2
-      cfg.pin_d3 = GPIO_NUM_5;   // B3
-      cfg.pin_d4 = GPIO_NUM_4;   // B4
-
-      cfg.pin_d5 = GPIO_NUM_9;   // G0
-      cfg.pin_d6 = GPIO_NUM_46;  // G1
-      cfg.pin_d7 = GPIO_NUM_3;   // G2
-      cfg.pin_d8 = GPIO_NUM_8;   // G3
-      cfg.pin_d9 = GPIO_NUM_16;  // G4
-      cfg.pin_d10 = GPIO_NUM_1;  // G5
-
-      cfg.pin_d11 = GPIO_NUM_14; // R0
-      cfg.pin_d12 = GPIO_NUM_21; // R1
-      cfg.pin_d13 = GPIO_NUM_47; // R2
-      cfg.pin_d14 = GPIO_NUM_48; // R3
-      cfg.pin_d15 = GPIO_NUM_45; // R4
-
-      cfg.pin_henable = GPIO_NUM_41;
-      cfg.pin_vsync = GPIO_NUM_40;
-      cfg.pin_hsync = GPIO_NUM_39;
-      cfg.pin_pclk = GPIO_NUM_0;
-      cfg.freq_write = 15000000;
-
-      cfg.hsync_polarity = 0;
-      cfg.hsync_front_porch = 40;
-      cfg.hsync_pulse_width = 48;
-      cfg.hsync_back_porch = 40;
-
-      cfg.vsync_polarity = 0;
-      cfg.vsync_front_porch = 1;
-      cfg.vsync_pulse_width = 31;
-      cfg.vsync_back_porch = 13;
-
-      cfg.pclk_active_neg = 1;
-      cfg.de_idle_high = 0;
-      cfg.pclk_idle_high = 0;
-
+      cfg.spi_host = SPI2_HOST;
+      cfg.spi_mode = 0;
+      cfg.freq_write = 40000000;
+      cfg.freq_read = 16000000;
+      cfg.spi_3wire = false;
+      cfg.use_lock = true;
+      cfg.dma_channel = SPI_DMA_CH_AUTO;
+      cfg.pin_sclk = 12;
+      cfg.pin_mosi = 11;
+      cfg.pin_miso = 13;
+      cfg.pin_dc = 46;
       _bus_instance.config(cfg);
+      _panel_instance.setBus(&_bus_instance);
     }
     {
       auto cfg = _panel_instance.config();
-      cfg.memory_width = SCREEN_WIDTH;
-      cfg.memory_height = SCREEN_HEIGHT;
-      cfg.panel_width = SCREEN_WIDTH;
-      cfg.panel_height = SCREEN_HEIGHT;
+      cfg.pin_cs = 10;
+      cfg.pin_rst = -1;
+      cfg.pin_busy = -1;
+      cfg.memory_width = 320;
+      cfg.memory_height = 480;
+      cfg.panel_width = 320;
+      cfg.panel_height = 480;
       cfg.offset_x = 0;
       cfg.offset_y = 0;
+      cfg.offset_rotation = 0;
+      cfg.dummy_read_pixel = 8;
+      cfg.dummy_read_bits = 1;
+      cfg.readable = true;
+      cfg.invert = true;
+      cfg.rgb_order = false;
+      cfg.dlen_16bit = false;
+      cfg.bus_shared = true;
       _panel_instance.config(cfg);
     }
-    {
-      auto cfg = _light_instance.config();
-      cfg.pin_bl = PIN_BL;
-      cfg.invert = false;
-      cfg.freq = 44100;
-      cfg.pwm_channel = 7;
-      _light_instance.config(cfg);
-    }
-
-    _panel_instance.light(&_light_instance);
-    _panel_instance.setBus(&_bus_instance);
     setPanel(&_panel_instance);
   }
+#endif
 };
 
 static LGFX lcd;
@@ -100,10 +91,10 @@ static const uint16_t COLOR_LINE = 0x2B5F;
 static const uint16_t COLOR_AXIS = 0x8410;
 static const uint16_t COLOR_TEXT = 0x0000;
 
-static const int PLOT_LEFT = 86;
-static const int PLOT_RIGHT = 776;
-static const int PLOT_TOP = 40;
-static const int PLOT_BOTTOM = 420;
+static const int PLOT_LEFT = 64;
+static const int PLOT_RIGHT = 468;
+static const int PLOT_TOP = 36;
+static const int PLOT_BOTTOM = 292;
 
 struct Sample
 {
@@ -119,9 +110,16 @@ static size_t sample_next = 0;
 static bool chart_ready = false;
 static bool chart_frozen = false;
 static uint32_t frozen_now = 0;
+static uint32_t last_rx_ms = 0;
+
+static const uint16_t COLOR_LIVE = 0x07E0;
+static const uint16_t COLOR_IDLE = 0xF800;
+static const uint32_t LIVE_HOLD_MS = 1500;
 
 void chart_push_at(uint32_t ms, int32_t value)
 {
+  last_rx_ms = millis();
+  screen_note_sample();
   samples[sample_next].ms = ms;
   samples[sample_next].value = value;
   sample_next = (sample_next + 1) % SAMPLE_CAP;
@@ -129,6 +127,28 @@ void chart_push_at(uint32_t ms, int32_t value)
   {
     sample_count++;
   }
+}
+
+size_t chart_take(uint32_t now, uint32_t window_ms, ChartSample *out, size_t cap)
+{
+  if (out == nullptr || cap == 0)
+  {
+    return 0;
+  }
+  const size_t start = (sample_count == SAMPLE_CAP) ? sample_next : 0;
+  size_t count = 0;
+  for (size_t i = 0; i < sample_count && count < cap; i++)
+  {
+    const Sample &sample = samples[(start + i) % SAMPLE_CAP];
+    if (now - sample.ms > window_ms)
+    {
+      continue;
+    }
+    out[count].age_ms = now - sample.ms;
+    out[count].value = sample.value;
+    count++;
+  }
+  return count;
 }
 
 void chart_freeze()
@@ -241,7 +261,7 @@ static void draw_chart()
   out->setTextDatum(textdatum_t::top_left);
   out->drawString("Raw value", 8, PLOT_TOP - 16);
   out->setTextDatum(textdatum_t::top_center);
-  out->drawString("Time", (PLOT_LEFT + PLOT_RIGHT) / 2, PLOT_BOTTOM + 28);
+  out->drawString("Time", (PLOT_LEFT + PLOT_RIGHT) / 2, PLOT_BOTTOM + 16);
 
   const int y_ticks = 4;
   out->setTextDatum(textdatum_t::middle_right);
@@ -301,11 +321,35 @@ static void draw_chart()
     have_prev = true;
   }
 
+  const bool live = !chart_frozen && last_rx_ms != 0 && (millis() - last_rx_ms) < LIVE_HOLD_MS;
+  const uint16_t state = live ? COLOR_LIVE : COLOR_IDLE;
+  const int mark_x = SCREEN_WIDTH - 22;
+  const int mark_y = 18;
+  out->fillCircle(mark_x, mark_y, 8, state);
+  out->setTextSize(2);
+  out->setTextColor(state, COLOR_BG);
+  out->setTextDatum(textdatum_t::middle_right);
+  out->drawString("Live", mark_x - 14, mark_y);
+
   if (canvas.getBuffer())
   {
+#if !defined(SCREEN_SIM)
     canvas.pushSprite(0, 0);
+#endif
   }
 }
+
+#if defined(SCREEN_SIM)
+bool chart_copy_bgr(uint8_t *dst)
+{
+  if (!canvas.getBuffer())
+  {
+    return false;
+  }
+  canvas.readRectRGB(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, dst);
+  return true;
+}
+#endif
 
 bool chart_begin()
 {
@@ -316,8 +360,9 @@ bool chart_begin()
     Serial.println("display init failed");
     return false;
   }
-  lcd.setRotation(0);
-  lcd.setBrightness(255);
+  lcd.setRotation(1);
+  pinMode(PIN_BL, OUTPUT);
+  digitalWrite(PIN_BL, HIGH);
   canvas.setPsram(true);
   canvas.setColorDepth(16);
   canvas.createSprite(SCREEN_WIDTH, SCREEN_HEIGHT);

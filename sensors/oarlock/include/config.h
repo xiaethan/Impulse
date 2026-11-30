@@ -6,6 +6,8 @@
 #define PIN_MISO 7
 #define PIN_SCK 10
 #define PIN_CS 4
+/* MA600 chip select. Change this if the encoder CS is wired to another pin. */
+#define PIN_CS_MA600 3
 
 /* ADS1220 image that reads this bridge:
    0x0E AIN0-AIN1, gain 128
@@ -22,5 +24,9 @@
 #define CMD_START 0x08
 #define CMD_RDATA 0x10
 #define CMD_WREG  0x40
+
+/* The oarlock hosts this network. The screen and the dashboard join it. */
+#define WIFI_SSID "Oarlock-Server"
+#define WIFI_PASSWORD "password123"
 
 #endif

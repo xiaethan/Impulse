@@ -1,6 +1,18 @@
 import { randomInt } from "node:crypto";
-import type { Express } from "express";
+import type { Express, Request, Response } from "express";
 import { pool } from "./db.js";
+import {
+  clockFields,
+  currentSsid,
+  dashboardSocketUrl,
+  forgetScreen,
+  pairOverBluetooth,
+  pushToScreen,
+  screenIsConnected,
+  screenIsNearby,
+  screenJoinHint,
+  sendToScreen,
+} from "./screenLink.js";
 import { sendConfirmationCode, type Delivery } from "./mail.js";
 import { hashConfirmationCode, newConfirmationCode, registerOAuth } from "./oauth.js";
 import {
@@ -397,6 +409,118 @@ export function registerAuth(app: Express) {
     res.json(await accountPayload(user.id));
   });
 
+  app.post("/api/devices/pair", async (req, res) => {
+    const user = await userFromRequest(req);
+    if (!user) {
+      res.status(401).json({ error: "Not signed in." });
+      return;
+    }
+    if (user.role !== "coach") {
+      res.status(403).json({ error: "Only coaches can pair a screen." });
+      return;
+    }
+    const teamId = await teamIdFor(user.id);
+    if (!teamId) {
+      res.status(409).json({ error: "Create a team before pairing a screen." });
+      return;
+    }
+    const screenId = canonicalScreenId(req.body?.screenId);
+    const seat = Number(req.body?.seat);
+    if (!screenId) {
+      res.status(400).json({ error: "Enter the 8-character pairing ID." });
+      return;
+    }
+    if (!Number.isInteger(seat) || seat < 1) {
+      res.status(400).json({ error: "Choose a seat." });
+      return;
+    }
+
+    let boatId = String(req.body?.boatId ?? "").trim();
+    let boatName = "";
+    let shell = "";
+    let createdBoatId: string | null = null;
+    if (!boatId) {
+      const input = readBoatInput({
+        name: req.body?.name,
+        shellType: req.body?.shellType,
+        notes: req.body?.notes,
+      });
+      if (!input.ok) {
+        res.status(input.status).json({ error: input.error });
+        return;
+      }
+      if (seat > seatsForShell(input.shellType)) {
+        res.status(400).json({ error: "Choose a seat on this boat." });
+        return;
+      }
+      const inserted = await pool.query<BoatRow>(
+        `INSERT INTO boats (team_id, coach_id, name, shell_type, notes)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id, name, coach_id, shell_type, notes`,
+        [teamId, user.id, input.name, input.shellType, input.notes],
+      );
+      const created = inserted.rows[0];
+      await syncBoatSeats(created.id, created.shell_type);
+      boatId = created.id;
+      boatName = created.name;
+      shell = created.shell_type;
+      createdBoatId = created.id;
+    } else {
+      const found = await pool.query<{ id: string; name: string; shell_type: string }>(
+        `SELECT id, name, shell_type FROM boats WHERE id = $1 AND team_id = $2`,
+        [boatId, teamId],
+      );
+      const boat = found.rows[0];
+      if (!boat) {
+        res.status(404).json({ error: "That boat was not found." });
+        return;
+      }
+      if (seat > seatsForShell(boat.shell_type)) {
+        res.status(400).json({ error: "Choose a seat on this boat." });
+        return;
+      }
+      boatName = boat.name;
+      shell = boat.shell_type;
+    }
+
+    const team = await teamName(teamId);
+    if (!(await ensureScreenCanConnect(res, screenId))) {
+      if (createdBoatId) {
+        await pool.query(`DELETE FROM boats WHERE id = $1 AND team_id = $2`, [createdBoatId, teamId]);
+      }
+      return;
+    }
+    const connected = await connectScreen(boatId, seat, screenId);
+    if (!connected.ok) {
+      if (createdBoatId) {
+        await pool.query(`DELETE FROM boats WHERE id = $1 AND team_id = $2`, [createdBoatId, teamId]);
+      }
+      res.status(connected.status).json({ error: connected.error });
+      return;
+    }
+    tellScreen(screenId, seat, boatName, team);
+    const assignment = { type: "pair", screenId, seat, boat: boatName, team, ...clockFields() };
+    if (!sendToScreen(screenId, assignment)) {
+      void pairOverBluetooth(screenId, seat, boatName, team);
+    }
+
+    const stored = await pool.query<BoatRow>(
+      `SELECT id, name, coach_id, shell_type, notes FROM boats WHERE id = $1`,
+      [boatId],
+    );
+    const boat = stored.rows[0];
+    res.json({ ...(await savedBoat(boat)), shell });
+  });
+
+  app.get("/api/network", async (req, res) => {
+    const user = await userFromRequest(req);
+    if (!user) {
+      res.status(401).json({ error: "Not signed in." });
+      return;
+    }
+    res.json({ ssid: await currentSsid(), url: dashboardSocketUrl() });
+  });
+
   app.get("/api/boats", async (req, res) => {
     const user = await userFromRequest(req);
     if (!user) {
@@ -522,6 +646,169 @@ export function registerAuth(app: Express) {
     res.json({ seats: seats.get(req.params.id) ?? [] });
   });
 
+  app.post("/api/boats/:id/seats/:seat/screen", async (req, res) => {
+    const owned = await coachBoat(req, res);
+    if (!owned) {
+      return;
+    }
+    const seat = Number(req.params.seat);
+    const screenId = canonicalScreenId(req.body?.screenId);
+    if (!screenId) {
+      res.status(400).json({ error: "Enter the 8-character screen ID." });
+      return;
+    }
+    if (!Number.isInteger(seat) || seat < 1 || seat > seatsForShell(owned.shell)) {
+      res.status(400).json({ error: "Choose a seat on this boat." });
+      return;
+    }
+    if (!(await ensureScreenCanConnect(res, screenId))) {
+      return;
+    }
+    const connected = await connectScreen(owned.id, seat, screenId);
+    if (!connected.ok) {
+      res.status(connected.status).json({ error: connected.error });
+      return;
+    }
+    const named = await pool.query<{ name: string; team_name: string | null }>(
+      `SELECT boats.name, teams.name AS team_name
+       FROM boats
+       JOIN teams ON teams.id = boats.team_id
+       WHERE boats.id = $1`,
+      [owned.id],
+    );
+    const boatName = named.rows[0]?.name ?? "";
+    const team = named.rows[0]?.team_name?.trim() ?? "";
+    tellScreen(screenId, seat, boatName, team);
+    const seats = await seatsByBoat([owned.id]);
+    res.json({ seats: seats.get(owned.id) ?? [] });
+  });
+
+  app.delete("/api/boats/:id/seats/:seat/screen", async (req, res) => {
+    const owned = await coachBoat(req, res);
+    if (!owned) {
+      return;
+    }
+    const seat = Number(req.params.seat);
+    const existing = await pool.query<{ screen_id: string | null }>(
+      `SELECT screen_id FROM boat_seats WHERE boat_id = $1 AND seat_number = $2`,
+      [owned.id, seat],
+    );
+    const screenId = existing.rows[0]?.screen_id ?? null;
+    await pool.query(
+      `UPDATE boat_seats SET screen_id = NULL WHERE boat_id = $1 AND seat_number = $2`,
+      [owned.id, seat],
+    );
+    if (screenId) {
+      forgetScreen(screenId);
+    }
+    const reached = screenId
+      ? sendToScreen(screenId, { type: "unpair" }) || (await pushToScreen(screenId, "/unpair", { screenId }))
+      : true;
+    if (screenId) {
+      tellScreen(screenId, 0, "", "");
+      void pairOverBluetooth(screenId, 0, "");
+    }
+    const seats = await seatsByBoat([owned.id]);
+    res.json({
+      seats: seats.get(owned.id) ?? [],
+      warning:
+        reached || !screenId
+          ? undefined
+          : `Removed here. ${screenJoinHint()}`,
+    });
+  });
+
+  app.post("/api/screens/:screenId/samples", async (req, res) => {
+    const screenId = canonicalScreenId(req.params.screenId);
+    if (!screenId) {
+      res.status(400).json({ error: "That screen ID is not valid." });
+      return;
+    }
+    const text = typeof req.body === "string" ? req.body : "";
+    const rows: Array<[string, number, number, number, number, number, number, number, number, number]> = [];
+    for (const line of text.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) {
+        continue;
+      }
+      let sample: {
+        t?: unknown;
+        raw?: unknown;
+        angle?: unknown;
+        ax?: unknown;
+        ay?: unknown;
+        az?: unknown;
+        gx?: unknown;
+        gy?: unknown;
+        gz?: unknown;
+      };
+      try {
+        sample = JSON.parse(trimmed) as typeof sample;
+      } catch {
+        continue;
+      }
+      const raw = Number(sample.raw);
+      if (!Number.isFinite(raw)) {
+        continue;
+      }
+      const num = (value: unknown) => {
+        const parsed = Number(value);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      rows.push([
+        screenId,
+        num(sample.t),
+        Math.trunc(raw),
+        num(sample.angle),
+        num(sample.ax),
+        num(sample.ay),
+        num(sample.az),
+        num(sample.gx),
+        num(sample.gy),
+        num(sample.gz),
+      ]);
+    }
+    if (rows.length > 0) {
+      const values: string[] = [];
+      const params: Array<string | number> = [];
+      rows.forEach((row, index) => {
+        const base = index * 10;
+        values.push(
+          `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9}, $${base + 10})`,
+        );
+        params.push(...row);
+      });
+      await pool.query(
+        `INSERT INTO device_samples
+           (screen_id, t_ms, raw_value, angle, accel_x, accel_y, accel_z, gyro_x, gyro_y, gyro_z)
+         VALUES ${values.join(", ")}`,
+        params,
+      );
+    }
+    res.json({ stored: rows.length });
+  });
+
+  app.get("/api/screens/:screenId", async (req, res) => {
+    const screenId = canonicalScreenId(req.params.screenId);
+    if (!screenId) {
+      res.status(400).json({ error: "That screen ID is not valid." });
+      return;
+    }
+    res.json(await screenClaim(screenId));
+  });
+
+  app.post("/api/screens/:screenId/unpair", async (req, res) => {
+    const screenId = canonicalScreenId(req.params.screenId);
+    if (!screenId) {
+      res.status(400).json({ error: "That screen ID is not valid." });
+      return;
+    }
+    await pool.query(`UPDATE boat_seats SET screen_id = NULL WHERE screen_id = $1`, [screenId]);
+    forgetScreen(screenId);
+    tellScreen(screenId, 0, "", "");
+    res.json({ paired: false });
+  });
+
   app.delete("/api/boats/:id", async (req, res) => {
     const user = await userFromRequest(req);
     if (!user) {
@@ -586,20 +873,45 @@ export function registerAuth(app: Express) {
       res.status(401).json({ error: "Not signed in." });
       return;
     }
-    const result = await pool.query<{ id: string; mock_id: string; athlete_id: string | null; coach_id: string | null }>(
-      `SELECT DISTINCT ON (mock_id) id, mock_id, athlete_id, coach_id
-       FROM practice_sessions
-       WHERE athlete_id = $1 OR coach_id = $1
-       ORDER BY mock_id, created_at`,
+    const result = await pool.query<{
+      id: string;
+      mock_id: string;
+      athlete_id: string | null;
+      coach_id: string | null;
+      created_at: Date;
+      duration_s: number | null;
+    }>(
+      `SELECT id, mock_id, athlete_id, coach_id, created_at, duration_s
+       FROM (
+         SELECT DISTINCT ON (mock_id) id, mock_id, athlete_id, coach_id, created_at, duration_s
+         FROM practice_sessions
+         WHERE athlete_id = $1 OR coach_id = $1
+         ORDER BY mock_id, created_at DESC
+       ) sessions
+       ORDER BY created_at DESC`,
       [user.id],
     );
     res.json({
-      sessions: result.rows.map((row) => ({
-        id: row.id,
-        mockId: row.mock_id,
-        athleteId: row.athlete_id,
-        coachId: row.coach_id,
-      })),
+      sessions: result.rows.map((row) => {
+        const recorded = row.mock_id.startsWith("session-");
+        const minutes = Math.max(1, Math.round((row.duration_s ?? 0) / 60));
+        return {
+          id: row.id,
+          mockId: row.mock_id,
+          athleteId: row.athlete_id,
+          coachId: row.coach_id,
+          name: recorded ? "Oarlock session" : row.mock_id,
+          when: row.created_at.toLocaleString("en-US", {
+            month: "short",
+            day: "numeric",
+            hour: "numeric",
+            minute: "2-digit",
+          }),
+          meta: recorded ? `${minutes} min` : "",
+          distance: recorded ? "Oarlock" : "",
+          recorded,
+        };
+      }),
     });
   });
 
@@ -866,7 +1178,151 @@ function seatsForShell(shell: string) {
   return 8;
 }
 
-function presentBoat(boat: BoatRow, seats: Array<{ number: number; name: string }>) {
+function canonicalScreenId(input: unknown) {
+  const compact = String(input ?? "")
+    .toUpperCase()
+    .replace(/[^0-9A-Z]/g, "");
+  if (!/^[2-9A-HJ-NP-Z]{8}$/.test(compact)) {
+    return null;
+  }
+  return compact;
+}
+
+function formatScreenId(id: string) {
+  if (!/^[2-9A-HJ-NP-Z]{8}$/.test(id)) {
+    return id;
+  }
+  return `${id.slice(0, 4)}-${id.slice(4)}`;
+}
+
+async function teamName(teamId: string) {
+  const found = await pool.query<{ name: string | null }>(`SELECT name FROM teams WHERE id = $1`, [teamId]);
+  return found.rows[0]?.name?.trim() ?? "";
+}
+
+async function ensureScreenCanConnect(res: Response, screenId: string) {
+  const taken = await pool.query(`SELECT 1 FROM boat_seats WHERE screen_id = $1`, [screenId]);
+  if (taken.rows[0]) {
+    res.status(409).json({ error: "Device is already connected" });
+    return false;
+  }
+  const nearby = await screenIsNearby(screenId);
+  if (nearby === "found") {
+    return true;
+  }
+  res.status(nearby === "missing" ? 404 : 502).json({
+    error:
+      nearby === "missing"
+        ? "Device does not exist"
+        : "The oarlock did not answer. Keep it on and try the ID again.",
+  });
+  return false;
+}
+
+async function connectScreen(boatId: string, seat: number, screenId: string) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const taken = await client.query(
+      `SELECT boat_id FROM boat_seats WHERE screen_id = $1 FOR UPDATE`,
+      [screenId],
+    );
+    if (taken.rows[0]) {
+      await client.query("ROLLBACK");
+      return { ok: false as const, status: 409, error: "Device is already connected" };
+    }
+    const updated = await client.query(
+      `UPDATE boat_seats
+       SET screen_id = $3
+       WHERE boat_id = $1 AND seat_number = $2 AND screen_id IS NULL
+       RETURNING seat_number`,
+      [boatId, seat, screenId],
+    );
+    if (!updated.rows[0]) {
+      await client.query("ROLLBACK");
+      const seatRow = await pool.query(
+        `SELECT screen_id FROM boat_seats WHERE boat_id = $1 AND seat_number = $2`,
+        [boatId, seat],
+      );
+      if (!seatRow.rows[0]) {
+        return { ok: false as const, status: 404, error: "That seat was not found." };
+      }
+      return { ok: false as const, status: 409, error: "Device is already connected" };
+    }
+    await client.query("COMMIT");
+    return { ok: true as const };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    if (isUniqueViolation(error)) {
+      return { ok: false as const, status: 409, error: "Device is already connected" };
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+function tellScreen(screenId: string, seat: number, boat: string, team: string) {
+  void fetch("http://127.0.0.1:8766/pair", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ id: screenId, seat, boat, team }),
+  }).catch(() => undefined);
+}
+
+async function screenClaim(screenId: string) {
+  const result = await pool.query<{ seat_number: number; name: string; team_name: string | null }>(
+    `SELECT boat_seats.seat_number, boats.name, teams.name AS team_name
+     FROM boat_seats
+     JOIN boats ON boats.id = boat_seats.boat_id
+     JOIN teams ON teams.id = boats.team_id
+     WHERE boat_seats.screen_id = $1`,
+    [screenId],
+  );
+  const row = result.rows[0];
+  if (!row) {
+    return { paired: false, screenId: formatScreenId(screenId) };
+  }
+  return {
+    paired: true,
+    screenId: formatScreenId(screenId),
+    seat: row.seat_number,
+    boat: row.name,
+    team: row.team_name?.trim() ?? "",
+  };
+}
+
+async function coachBoat(req: Request, res: Response) {
+  const user = await userFromRequest(req);
+  if (!user) {
+    res.status(401).json({ error: "Not signed in." });
+    return null;
+  }
+  if (user.role !== "coach") {
+    res.status(403).json({ error: "Only coaches can pair a screen." });
+    return null;
+  }
+  const teamId = await teamIdFor(user.id);
+  if (!teamId) {
+    res.status(409).json({ error: "Create a team before pairing a screen." });
+    return null;
+  }
+  const found = await pool.query<{ id: string; shell_type: string }>(
+    `SELECT id, shell_type FROM boats WHERE id = $1 AND team_id = $2`,
+    [req.params.id, teamId],
+  );
+  const boat = found.rows[0];
+  if (!boat) {
+    res.status(404).json({ error: "That boat was not found." });
+    return null;
+  }
+  return { id: boat.id, shell: boat.shell_type };
+}
+
+function presentBoat(
+  boat: BoatRow,
+  seats: Array<{ number: number; name: string; screenId: string | null; connected: boolean }>,
+) {
   return {
     id: boat.id,
     name: boat.name,
@@ -878,12 +1334,12 @@ function presentBoat(boat: BoatRow, seats: Array<{ number: number; name: string 
 }
 
 async function seatsByBoat(boatIds: string[]) {
-  const grouped = new Map<string, Array<{ number: number; name: string }>>();
+  const grouped = new Map<string, Array<{ number: number; name: string; screenId: string | null; connected: boolean }>>();
   if (boatIds.length === 0) {
     return grouped;
   }
-  const result = await pool.query<{ boat_id: string; seat_number: number; rower_name: string }>(
-    `SELECT boat_id, seat_number, rower_name
+  const result = await pool.query<{ boat_id: string; seat_number: number; rower_name: string; screen_id: string | null }>(
+    `SELECT boat_id, seat_number, rower_name, screen_id
      FROM boat_seats
      WHERE boat_id = ANY($1::uuid[])
      ORDER BY seat_number ASC`,
@@ -891,7 +1347,12 @@ async function seatsByBoat(boatIds: string[]) {
   );
   for (const row of result.rows) {
     const seats = grouped.get(row.boat_id) ?? [];
-    seats.push({ number: row.seat_number, name: row.rower_name });
+    seats.push({
+      number: row.seat_number,
+      name: row.rower_name,
+      screenId: row.screen_id ? formatScreenId(row.screen_id) : null,
+      connected: row.screen_id ? screenIsConnected(row.screen_id) : false,
+    });
     grouped.set(row.boat_id, seats);
   }
   return grouped;

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type FormEvent, type SetStateAction } from "react";
 import { initialsFromEmail, useAuth, type Account } from "./auth";
 import { AuthFrame, DocView, SiteFooter, type DocId } from "./legal";
-import { ForceCurveChart, OarlockChart, PeakBarChart, PowerChart, selectionCurve, seriesPeak, sessionCurve, type SensorSample } from "./charts";
+import { ForceCurveChart, LiveSeriesChart, OarlockChart, PeakBarChart, PowerChart, selectionCurve, seriesPeak, sessionCurve, type SensorSample } from "./charts";
 import {
   ATHLETES,
   PAST_SESSIONS,
@@ -14,8 +14,32 @@ import {
   type InsightTone,
 } from "./data";
 
-type Page = "dashboard" | "live" | "analytics" | "team" | "profile" | "settings";
+type Page = "dashboard" | "live" | "analytics" | "devices" | "team" | "profile" | "settings";
 type OarMode = "oarlock" | "footboard";
+
+type StrokeFrame = {
+  ready: boolean;
+  settled: boolean;
+  power: number;
+  catch: number;
+  finish: number;
+  spm: number;
+  speed: number;
+  slip: number;
+  drive: number;
+  recovery: number;
+  accel: number;
+  points: Array<[number, number]>;
+};
+
+function strokeCaption(frame: StrokeFrame) {
+  if (!frame.settled) {
+    return "Waiting for a stroke.";
+  }
+  const rate = frame.spm >= 0 ? `${frame.spm} spm` : "-- spm";
+  const recovery = frame.recovery >= 0 ? `${frame.drive.toFixed(1)} / ${frame.recovery.toFixed(1)} s` : `${frame.drive.toFixed(1)} s drive`;
+  return `${frame.power} W · ${Math.round(frame.catch)}° / ${Math.round(frame.finish)}° · ${rate} · ${frame.speed.toFixed(1)} m/s · slip ${frame.slip.toFixed(1)}° · ${recovery} · ${frame.accel.toFixed(1)} m/s²`;
+}
 
 const PAGES: Array<{ id: Page; label: string }> = [
   { id: "dashboard", label: "Dashboard" },
@@ -43,6 +67,7 @@ export function App() {
   const initials = initialsFromEmail(username || email);
 
   const mySessions = useMySessions(userId);
+  const oarlock = useOarlock(Boolean(userId));
 
   useEffect(() => {
     if (mySessions.some((session) => session.sessionId === activeSessionId)) {
@@ -59,7 +84,7 @@ export function App() {
   const self = { ...(ATHLETES.find((item) => item.id === "ethan") ?? ATHLETES[0]), id: userId, name: accountName(email) };
   const athlete = role === "athlete" ? self : (chartRoster.find((item) => item.id === selectedId) ?? chartRoster[0] ?? self);
   const monitoring = page === "live";
-  const navPages = role === "coach" ? [...PAGES, { id: "team" as const, label: "Team" }] : PAGES;
+  const navPages = role === "coach" ? [...PAGES, { id: "team" as const, label: "Team" }, { id: "devices" as const, label: "Devices" }] : PAGES;
 
   useEffect(() => {
     if (teamBoats.length > 0 && !teamBoats.some((item) => item.id === boatId)) {
@@ -354,6 +379,8 @@ export function App() {
         <ProfilePage onAccount={applyAccount} />
       ) : page === "settings" ? (
         <SettingsPage />
+      ) : page === "devices" && role === "coach" ? (
+        <DevicesPage boats={teamBoats} setBoats={setTeamBoats} />
       ) : page === "team" && role === "coach" ? (
         <TeamPage />
       ) : (
@@ -378,6 +405,7 @@ export function App() {
               sessionId={activeSessionId}
               oarMode={oarMode}
               onOar={setOarMode}
+              oarlock={oarlock}
             />
           ) : (
             <AnalyticsPage roster={analyticsRoster} athlete={role === "athlete" ? athlete : undefined} />
@@ -392,7 +420,7 @@ export function App() {
 
 const SHELL_TYPES = ["8+", "4+", "4-", "2-"] as const;
 type ShellType = (typeof SHELL_TYPES)[number];
-type BoatSeat = { number: number; name: string };
+type BoatSeat = { number: number; name: string; screenId: string | null; connected?: boolean };
 type Boat = { id: string; name: string; coachId: string; shellType: ShellType; notes: string; seats: BoatSeat[] };
 type BoatDraft = { id: string | null; name: string; shellType: ShellType; notes: string };
 
@@ -429,15 +457,17 @@ function normalizeSeats(shellType: ShellType, seats: unknown): BoatSeat[] {
         }
         const number = Number((seat as { number?: unknown }).number);
         const name = String((seat as { name?: unknown }).name ?? "");
+        const rawId = (seat as { screenId?: unknown }).screenId;
+        const screenId = typeof rawId === "string" && rawId.trim() ? rawId.trim() : null;
         if (!Number.isInteger(number) || number < 1 || number > count) {
           return [];
         }
-        return [{ number, name }];
+        return [{ number, name, screenId }];
       })
     : [];
   return Array.from({ length: count }, (_, index) => {
     const number = index + 1;
-    return incoming.find((seat) => seat.number === number) ?? { number, name: "" };
+    return incoming.find((seat) => seat.number === number) ?? { number, name: "", screenId: null };
   });
 }
 
@@ -473,65 +503,104 @@ function normalizeBoat(boat: { id: string; name: string; coachId: string; shellT
 
 function useTeamBoats(userId: string): [Boat[], Dispatch<SetStateAction<Boat[]>>] {
   const [boats, setBoats] = useState<Boat[]>([]);
+  const revision = useRef(0);
+  const updateBoats: Dispatch<SetStateAction<Boat[]>> = (action) => {
+    revision.current += 1;
+    setBoats(action);
+  };
 
   useEffect(() => {
+    if (!userId) {
+      return;
+    }
     let active = true;
-    fetch("/api/boats")
-      .then(async (response) => {
-        if (!response.ok) {
-          return { boats: [] as Boat[] };
-        }
-        return (await response.json()) as { boats: Array<Omit<Boat, "shellType" | "seats"> & { shellType?: string; seats?: unknown }> };
-      })
-      .then((body) => {
-        if (active) {
-          setBoats(body.boats.map(normalizeBoat));
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setBoats([]);
-        }
-      });
+    const load = () => {
+      const stamp = revision.current;
+      fetch("/api/boats")
+        .then(async (response) => {
+          if (!response.ok) {
+            return null;
+          }
+          return (await response.json()) as {
+            boats: Array<Omit<Boat, "shellType" | "seats"> & { shellType?: string; seats?: unknown }>;
+          };
+        })
+        .then((body) => {
+          if (active && body && revision.current === stamp) {
+            setBoats(body.boats.map(normalizeBoat));
+          }
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 2000);
     return () => {
       active = false;
+      window.clearInterval(timer);
     };
   }, [userId]);
 
-  return [boats, setBoats];
+  return [boats, updateBoats];
 }
+
+type ListedSession = {
+  id: string;
+  mockId: string;
+  name?: string;
+  when?: string;
+  meta?: string;
+  distance?: string;
+  recorded?: boolean;
+};
 
 function useMySessions(userId: string) {
   const [sessions, setSessions] = useState<LinkedSession[]>([]);
 
   useEffect(() => {
     let active = true;
-    fetch("/api/practice-sessions")
-      .then(async (response) => {
-        if (!response.ok) {
-          return { sessions: [] as Array<{ id: string; mockId: string }> };
-        }
-        return (await response.json()) as { sessions: Array<{ id: string; mockId: string }> };
-      })
-      .then((body) => {
-        if (!active) {
-          return;
-        }
-        const ids = new Map(body.sessions.map((session) => [session.mockId, session.id]));
-        setSessions(
-          PAST_SESSIONS.flatMap((session) => {
-            const sessionId = ids.get(session.id);
-            return sessionId ? [{ ...session, sessionId }] : [];
-          }),
-        );
-      })
-      .catch(() => {
-        if (active) {
-          setSessions([]);
-        }
-      });
+    const load = () => {
+      fetch("/api/practice-sessions")
+        .then(async (response) => {
+          if (!response.ok) {
+            return { sessions: [] as ListedSession[] };
+          }
+          return (await response.json()) as { sessions: ListedSession[] };
+        })
+        .then((body) => {
+          if (!active) {
+            return;
+          }
+          setSessions(
+            body.sessions.flatMap((session) => {
+              const known = PAST_SESSIONS.find((item) => item.id === session.mockId);
+              if (known) {
+                return [{ ...known, sessionId: session.id }];
+              }
+              if (!session.recorded) {
+                return [];
+              }
+              return [
+                {
+                  id: session.mockId,
+                  sessionId: session.id,
+                  name: session.name ?? "Oarlock session",
+                  when: session.when ?? "Recorded",
+                  meta: session.meta ?? "Complete",
+                  distance: session.distance ?? "Oarlock",
+                  rate: "",
+                  status: "Complete" as const,
+                },
+              ];
+            }),
+          );
+        })
+        .catch(() => undefined);
+    };
+    load();
+    const timer = window.setInterval(load, 5000);
     return () => {
       active = false;
+      window.clearInterval(timer);
     };
   }, [userId]);
 
@@ -710,7 +779,20 @@ function HomeView({
           {menuBoatId && (
             <button className="boat-menu-backdrop" type="button" aria-label="Close boat menu" onClick={() => setMenuBoatId(null)} />
           )}
-          {detail && <BoatDetail boat={detail} onClose={() => setDetailId(null)} onEdit={() => openEditor(detail)} />}
+          {detail && (
+            <BoatDetail
+              boat={detail}
+              onClose={() => setDetailId(null)}
+              onEdit={() => openEditor(detail)}
+              onSeats={(seats) =>
+                setBoats((current) =>
+                  current.map((item) =>
+                    item.id === detail.id ? { ...item, seats: normalizeSeats(item.shellType, seats) } : item,
+                  ),
+                )
+              }
+            />
+          )}
           {editor && (
             <form className="boat-dialog" onSubmit={(event) => void saveBoat(event)}>
               <button className="boat-dialog-backdrop" type="button" aria-label="Close" onClick={() => setEditor(null)} />
@@ -775,7 +857,41 @@ function HomeView({
   );
 }
 
-function BoatDetail({ boat, onClose, onEdit }: { boat: Boat; onClose: () => void; onEdit: () => void }) {
+function BoatDetail({
+  boat,
+  onClose,
+  onEdit,
+  onSeats,
+}: {
+  boat: Boat;
+  onClose: () => void;
+  onEdit: () => void;
+  onSeats: (seats: BoatSeat[]) => void;
+}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const seats = [...boat.seats].sort((a, b) => b.number - a.number);
+
+  async function removeScreen(seat: number) {
+    setError("");
+    setBusy(true);
+    try {
+      const response = await fetch(`/api/boats/${boat.id}/seats/${seat}/screen`, { method: "DELETE" });
+      const body = (await response.json()) as { seats?: BoatSeat[]; error?: string; warning?: string };
+      if (!response.ok || !body.seats) {
+        throw new Error(body.error ?? "Could not remove that screen.");
+      }
+      onSeats(body.seats);
+      if (body.warning) {
+        setError(body.warning);
+      }
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not remove that screen.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="boat-dialog">
       <button className="boat-dialog-backdrop" type="button" aria-label="Close boat details" onClick={onClose} />
@@ -791,6 +907,38 @@ function BoatDetail({ boat, onClose, onEdit }: { boat: Boat; onClose: () => void
             <dd>{boat.notes || "No notes yet."}</dd>
           </div>
         </dl>
+        <div className="seat-devices">
+          <h4>Screens</h4>
+          <p>Pair a screen from Devices.</p>
+          {error && (
+            <p className="auth-error" role="alert">
+              {error}
+            </p>
+          )}
+          <ul>
+            {seats.map((seat) => (
+              <li key={seat.number}>
+                <div className="seat-device-row">
+                  <span>
+                    <strong>{seatMark(seat.number, seats.length)}</strong>
+                    {seat.name.trim() ? ` · ${seat.name.trim()}` : ""}
+                  </span>
+                  {seat.screenId ? (
+                    <span className="seat-device-actions">
+                      <code>{seat.screenId}</code>
+                      {seat.connected ? <span className="seat-linked">Linked</span> : null}
+                      <button type="button" onClick={() => void removeScreen(seat.number)} disabled={busy}>
+                        Remove
+                      </button>
+                    </span>
+                  ) : (
+                    <span>No screen</span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
         <div className="boat-form-actions">
           <button className="ghost" type="button" onClick={onClose}>
             Close
@@ -979,6 +1127,71 @@ function clock(second: number) {
   return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
 
+type OarlockLink = {
+  connected: boolean;
+  points: Array<[number, number]>;
+  now: number;
+  angle: number | null;
+};
+
+function useOarlock(enabled: boolean): OarlockLink {
+  const [connected, setConnected] = useState(false);
+  const [points, setPoints] = useState<Array<[number, number]>>([]);
+  const [angle, setAngle] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+    let active = true;
+    let timer = 0;
+    const tick = () => {
+      void fetch("/api/oarlock")
+        .then(async (response) => {
+          if (!response.ok) {
+            return { connected: false, raw: null, angle: null };
+          }
+          return (await response.json()) as { connected: boolean; raw: number | null; angle: number | null };
+        })
+        .then((body) => {
+          if (!active) {
+            return;
+          }
+          const at = Date.now();
+          setNow(at);
+          setConnected(body.connected);
+          setAngle(typeof body.angle === "number" ? body.angle : null);
+          if (body.connected && typeof body.raw === "number") {
+            setPoints((current) => {
+              const next = [...current, [at, body.raw] as [number, number]];
+              const cutoff = at - 15000;
+              return next.filter((point) => point[0] >= cutoff);
+            });
+          }
+        })
+        .catch(() => {
+          if (active) {
+            setConnected(false);
+            setNow(Date.now());
+          }
+        })
+        .finally(() => {
+          if (active) {
+            timer = window.setTimeout(tick, 200);
+          }
+        });
+    };
+    tick();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [enabled]);
+
+  return { connected, points, now, angle };
+}
+
 function LiveBoard({
   athlete,
   roster,
@@ -987,6 +1200,7 @@ function LiveBoard({
   sessionId,
   oarMode,
   onOar,
+  oarlock,
 }: {
   athlete: Athlete;
   roster: Athlete[];
@@ -995,10 +1209,14 @@ function LiveBoard({
   sessionId: string;
   oarMode: OarMode;
   onOar: (mode: OarMode) => void;
+  oarlock: OarlockLink;
 }) {
   const [points, setPoints] = useState<Array<[number, number]> | null>(null);
   const [samples, setSamples] = useState<SensorSample[]>([]);
   const [range, setRange] = useState({ start: 0, end: 0 });
+  const [strokePhase, setStrokePhase] = useState<"idle" | "playing">("idle");
+  const [strokeNote, setStrokeNote] = useState("");
+  const [stroke, setStroke] = useState<StrokeFrame | null>(null);
   const [powerRef, powerHeight] = useBoxHeight();
   const [forceRef, forceHeight] = useBoxHeight();
   const [oarRef, oarHeight] = useBoxHeight();
@@ -1071,6 +1289,60 @@ function LiveBoard({
   const lowerAverage = oarMode === "footboard" ? footboardAverage : forceAverage;
   const lowerY = oarMode === "footboard" ? footboardY : forceY;
   const insights = insightsFor(athlete);
+  const showingStroke = strokePhase === "playing";
+  const rolling = oarlock.connected && !showingStroke;
+  const strokePeak = stroke?.points.reduce((peak, point) => Math.max(peak, point[1]), 0) ?? 0;
+  const strokeY = Math.max(400, Math.ceil((strokePeak * 1.15) / 100) * 100);
+
+  useEffect(() => {
+    if (strokePhase !== "playing") {
+      return;
+    }
+    let active = true;
+    let timer = 0;
+    const tick = () => {
+      void fetch("/api/stroke-live")
+        .then(async (response) => {
+          if (!response.ok) {
+            throw new Error("offline");
+          }
+          return (await response.json()) as StrokeFrame;
+        })
+        .then((body) => {
+          if (!active) {
+            return;
+          }
+          setStroke(body);
+          setStrokeNote(body.ready ? "" : "Waiting for a stroke.");
+        })
+        .catch(() => {
+          if (active) {
+            setStrokeNote("The screen is not playing the stroke.");
+          }
+        })
+        .finally(() => {
+          if (active) {
+            timer = window.setTimeout(tick, 100);
+          }
+        });
+    };
+    tick();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [strokePhase]);
+
+  function toggleStroke() {
+    if (strokePhase === "playing") {
+      setStrokePhase("idle");
+      setStroke(null);
+      setStrokeNote("");
+      return;
+    }
+    setStrokeNote("");
+    setStrokePhase("playing");
+  }
 
   return (
     <div className="live">
@@ -1092,18 +1364,44 @@ function LiveBoard({
       <section className="card live-card">
         <div className="card-head">
           <h2>
-            Force Curve <InfoTip text="Force through the stroke for the selected time, with the crew average." />
+            Force Curve <InfoTip text="Force through one stroke. Play follows the curve the screen calculates from the oarlock." />
           </h2>
+          {showingStroke ? (
+            <Legend items={[{ label: "Current stroke", swatch: "line", color: "#2f6bff" }]} />
+          ) : oarlock.connected ? (
+            <Legend items={[{ label: "Live", swatch: "line", color: "#2f6bff" }]} />
+          ) : (
             <Legend
-            items={[
-              { label: "Selected", swatch: "line", color: "#2f6bff" },
-              { label: "Session average", swatch: "dashed" },
-            ]}
-          />
+              items={[
+                { label: "Selected", swatch: "line", color: "#2f6bff" },
+                { label: "Session average", swatch: "dashed" },
+              ]}
+            />
+          )}
         </div>
-        <p className="card-sub">{subject} · {windowLabel}</p>
+        <div className="card-head">
+          <p className="card-sub">
+            {showingStroke
+              ? stroke?.settled
+                ? strokeCaption(stroke)
+                : "Current stroke"
+              : oarlock.connected
+                ? `Last 15 seconds${oarlock.angle === null ? "" : ` · ${oarlock.angle.toFixed(1)}°`}`
+                : `${subject} · ${windowLabel}`}
+          </p>
+          <button className="ghost" type="button" onClick={toggleStroke}>
+            {showingStroke ? "Stop" : "Play stroke"}
+          </button>
+        </div>
+        {strokeNote && <p className="card-sub">{strokeNote}</p>}
         <div className="chart-fill" ref={forceRef}>
-          <ForceCurveChart current={forceCurrent} average={forceAverage} yMax={forceY} height={forceHeight} />
+          {showingStroke ? (
+            <ForceCurveChart current={stroke?.points ?? []} average={[]} yMax={strokeY} height={forceHeight} />
+          ) : rolling ? (
+            <LiveSeriesChart points={oarlock.points} now={oarlock.now} height={forceHeight} yTitle="Raw value" />
+          ) : (
+            <ForceCurveChart current={forceCurrent} average={forceAverage} yMax={forceY} height={forceHeight} />
+          )}
         </div>
       </section>
 
@@ -1247,6 +1545,167 @@ function Metrics({ athlete, title }: { athlete: Athlete; title?: string }) {
         </ul>
       </section>
     </aside>
+  );
+}
+
+function DevicesPage({ boats, setBoats }: { boats: Boat[]; setBoats: Dispatch<SetStateAction<Boat[]>> }) {
+  const [target, setTarget] = useState<{ boatId: string; seat: number } | null>(null);
+  const [screenId, setScreenId] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState("");
+  const pairingBoat = boats.find((item) => item.id === target?.boatId);
+
+  function closeForm() {
+    setTarget(null);
+    setError("");
+    setScreenId("");
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!target) {
+      return;
+    }
+    setError("");
+    setBusy(true);
+    try {
+      const response = await fetch("/api/devices/pair", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ screenId, seat: target.seat, boatId: target.boatId }),
+      });
+      const body = (await response.json()) as (Boat & { error?: string; shellType?: string }) | { error?: string };
+      if (!response.ok || !("id" in body)) {
+        throw new Error("error" in body ? body.error : "Could not pair that screen.");
+      }
+      const next = normalizeBoat(body);
+      setBoats((current) => (current.some((item) => item.id === next.id) ? current.map((item) => (item.id === next.id ? next : item)) : [...current, next]));
+      closeForm();
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not pair that screen.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeDevice(boat: Boat, seatNumber: number) {
+    const key = `${boat.id}:${seatNumber}`;
+    setRemoving(key);
+    setError("");
+    try {
+      const response = await fetch(`/api/boats/${boat.id}/seats/${seatNumber}/screen`, { method: "DELETE" });
+      const body = (await response.json()) as { seats?: BoatSeat[]; error?: string };
+      if (!response.ok || !body.seats) {
+        throw new Error(body.error ?? "Could not remove that screen.");
+      }
+      setBoats((current) =>
+        current.map((item) => (item.id === boat.id ? { ...item, seats: normalizeSeats(item.shellType, body.seats) } : item)),
+      );
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Could not remove that screen.");
+    } finally {
+      setRemoving("");
+    }
+  }
+
+  return (
+    <div className="body device-body">
+      <main className="stage">
+        <div className="page device-page">
+          <header className="page-head">
+            <h1>Devices</h1>
+          </header>
+          {error && (
+            <p className="auth-error" role="alert">
+              {error}
+            </p>
+          )}
+          {boats.length === 0 ? (
+            <p className="device-empty">No boats yet. Add a boat on the dashboard, then pair a screen to a seat.</p>
+          ) : (
+            <div className="device-boats">
+              {boats.map((boat) => {
+                const lineup = [...boat.seats].sort((a, b) => b.number - a.number);
+                return (
+                  <section key={boat.id} className="device-boat">
+                    <h2>
+                      {boat.name}
+                      <span>{boat.shellType}</span>
+                    </h2>
+                    <div className="device-row">
+                      {lineup.map((item) => {
+                        const key = `${boat.id}:${item.number}`;
+                        const linked = Boolean(item.screenId);
+                        const place = seatMark(item.number, lineup.length);
+                        return (
+                          <button
+                            key={item.number}
+                            className={linked ? "device-seat linked" : "device-seat"}
+                            type="button"
+                            disabled={removing === key}
+                            aria-label={linked ? `Remove device from ${place}` : `Add device to ${place}`}
+                            onClick={() => {
+                              if (linked) {
+                                void removeDevice(boat, item.number);
+                                return;
+                              }
+                              setError("");
+                              setScreenId("");
+                              setTarget({ boatId: boat.id, seat: item.number });
+                            }}
+                          >
+                            <strong>{place}</strong>
+                            {item.screenId && <code>{item.screenId}</code>}
+                            <span className="device-action">{linked ? "Remove device" : "Add device"}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
+            </div>
+          )}
+          {target && pairingBoat && (
+            <div className="boat-dialog">
+              <button className="boat-dialog-backdrop" type="button" aria-label="Close add device" onClick={closeForm} />
+              <form className="boat-dialog-card device-form" onSubmit={(event) => void submit(event)}>
+                <h3>Add device</h3>
+                <p className="boat-seat-count">
+                  {pairingBoat.name} · {seatMark(target.seat, seatsFor(pairingBoat.shellType))}
+                </p>
+                <label className="auth-field">
+                  <span>Pairing ID</span>
+                  <input
+                    value={screenId}
+                    onChange={(event) => setScreenId(event.target.value.toUpperCase())}
+                    placeholder="XXXX-XXXX"
+                    autoComplete="off"
+                    spellCheck={false}
+                    autoFocus
+                    required
+                  />
+                </label>
+                {error && (
+                  <p className="auth-error" role="alert">
+                    {error}
+                  </p>
+                )}
+                <div className="boat-form-actions">
+                  <button className="ghost" type="button" onClick={closeForm}>
+                    Cancel
+                  </button>
+                  <button className="boat-primary" type="submit" disabled={busy}>
+                    {busy ? "Connecting" : "Add device"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      </main>
+    </div>
   );
 }
 

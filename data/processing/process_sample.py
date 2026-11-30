@@ -12,7 +12,6 @@ import math
 import os
 import random
 from datetime import datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import psycopg
 
@@ -216,64 +215,10 @@ def process_rows(samples: list[tuple]) -> tuple[list[tuple], dict]:
 
 
 def main() -> None:
-    start = datetime(2026, 10, 30, 5, 12, tzinfo=ZoneInfo("America/New_York"))
-    with connect() as conn:
-        session_id, user_id = find_athlete_session(conn)
-        with conn.cursor() as cur:
-            cur.execute("SELECT count(*) FROM raw_sensor_data WHERE session_id = %s", (session_id,))
-            raw_count = cur.fetchone()[0]
-            if raw_count == 0:
-                rows = generate_raw(start)
-                with cur.copy(
-                    "COPY raw_sensor_data (sampled_at, strain_raw, footboard_raw, encoder_counts, user_id, session_id) FROM STDIN"
-                ) as copy:
-                    for sampled_at, strain_raw, footboard_raw, encoder_counts in rows:
-                        copy.write_row((sampled_at, strain_raw, footboard_raw, encoder_counts, user_id, session_id))
-                raw_count = len(rows)
-            cur.execute("SELECT count(*) FROM telemetry WHERE session_id = %s", (session_id,))
-            telemetry_count = cur.fetchone()[0]
-        if telemetry_count == raw_count and raw_count > 0:
-            print(f"session {session_id} already has {raw_count} raw samples and telemetry")
-            return
-
-        with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT sampled_at, strain_raw, footboard_raw, encoder_counts, user_id, session_id
-                FROM raw_sensor_data
-                WHERE session_id = %s
-                ORDER BY sampled_at
-                """,
-                (session_id,),
-            )
-            samples = cur.fetchall()
-        telemetry, metrics = process_rows(samples)
-        with conn.cursor() as cur:
-            cur.execute("DELETE FROM telemetry WHERE session_id = %s", (session_id,))
-            cur.execute("DELETE FROM session_metrics WHERE session_id = %s", (session_id,))
-            with cur.copy(
-                "COPY telemetry (session_id, user_id, sampled_at, power, force, oar_angle, angular_velocity) FROM STDIN"
-            ) as copy:
-                for row in telemetry:
-                    copy.write_row(row)
-            cur.execute(
-                """
-                INSERT INTO session_metrics (
-                  session_id, user_id, sample_count, duration_s, avg_power_w, max_power_w,
-                  avg_force_n, max_force_n, avg_footboard_n, stroke_count, avg_stroke_rate
-                )
-                VALUES (%(session_id)s, %(user_id)s, %(sample_count)s, %(duration_s)s, %(avg_power_w)s,
-                        %(max_power_w)s, %(avg_force_n)s, %(max_force_n)s, %(avg_footboard_n)s,
-                        %(stroke_count)s, %(avg_stroke_rate)s)
-                """,
-                {"session_id": session_id, "user_id": user_id, **metrics},
-            )
-        conn.commit()
-        print(
-            f"processed {metrics['sample_count']} samples for session {session_id}: "
-            f"avg {metrics['avg_power_w']:.0f} W, max {metrics['max_power_w']:.0f} W, "
-            f"{metrics['stroke_count']} strokes, {metrics['avg_stroke_rate']:.1f} spm"
-        )
+    raise SystemExit(
+        "raw_sensor_data has been replaced by raw_data_simulation. "
+        "Run data/processing/simulate_raw.py to refill the raw stroke stream."
+    )
 
 
 if __name__ == "__main__":

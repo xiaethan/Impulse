@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import os
 import pty
+import re
 import select
 import shutil
 import signal
@@ -40,7 +41,11 @@ CREATE INDEX IF NOT EXISTS esp32_test_recorded_at_idx
   ON esp32_test (recorded_at DESC)
 """
 
-INSERT = "INSERT INTO esp32_test (raw_value) VALUES (%s)"
+ADD_ANGLE = "ALTER TABLE esp32_test ADD COLUMN IF NOT EXISTS angle double precision"
+
+INSERT = "INSERT INTO esp32_test (raw_value, angle) VALUES (%s, %s)"
+
+LABELED = re.compile(r"Raw Counts:\s*(-?\d+).*?Angle \(deg\):\s*(-?\d+(?:\.\d+)?)")
 
 
 def connect():
@@ -74,6 +79,16 @@ def pio_command() -> list[str]:
         "--filter",
         "direct",
     ]
+
+
+def sample_fields(line: str) -> tuple[int, float | None] | None:
+    labeled = LABELED.search(line)
+    if labeled:
+        return int(labeled.group(1)), float(labeled.group(2))
+    value = sample_value(line)
+    if value is None:
+        return None
+    return value, None
 
 
 def sample_value(line: str) -> int | None:
@@ -137,6 +152,7 @@ def main() -> None:
         conn.autocommit = True
         with conn.cursor() as cur:
             cur.execute(CREATE_TABLE)
+            cur.execute(ADD_ANGLE)
             cur.execute(CREATE_INDEX)
 
         chart: subprocess.Popen[bytes] | None = None
@@ -190,13 +206,14 @@ def main() -> None:
                 while b"\n" in pending and not stopping:
                     raw_line, pending = pending.split(b"\n", 1)
                     line = raw_line.decode("utf-8", errors="replace")
-                    value = sample_value(line)
-                    if value is None:
+                    fields = sample_fields(line)
+                    if fields is None:
                         continue
+                    value, angle = fields
                     with conn.cursor() as cur:
-                        cur.execute(INSERT, (value,))
+                        cur.execute(INSERT, (value, angle))
                     stored += 1
-                    print(value, flush=True)
+                    print(value if angle is None else f"{value} {angle}", flush=True)
         finally:
             request_stop(signal.SIGINT, None)
             if master >= 0:

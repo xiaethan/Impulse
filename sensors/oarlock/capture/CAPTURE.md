@@ -1,4 +1,4 @@
-```esp32_test.py```
+```python3 esp32_test.py```
 
 Running this automatically calls and dumps to db
 Also pulls up a chart in ```visualize.py``` to see

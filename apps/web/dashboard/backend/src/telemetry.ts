@@ -59,11 +59,8 @@ export function registerTelemetry(app: Express) {
            ROUND(EXTRACT(EPOCH FROM (telemetry.sampled_at - bounds.started))::numeric, 1)::float8 AS t,
            ROUND(telemetry.force)::float8 AS force,
            ROUND(telemetry.oar_angle::numeric, 1)::float8 AS angle,
-           ROUND(GREATEST(0, (raw_sensor_data.footboard_raw - 32768)::float8 / 8000000.0 * 180000.0))::float8 AS footboard
+           0::float8 AS footboard
          FROM telemetry
-         JOIN raw_sensor_data
-           ON raw_sensor_data.session_id = telemetry.session_id
-          AND raw_sensor_data.sampled_at = telemetry.sampled_at
          CROSS JOIN (
            SELECT MIN(sampled_at) AS started
            FROM telemetry

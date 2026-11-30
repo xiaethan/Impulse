@@ -265,6 +265,76 @@ export function ForceCurveChart({
   return <HighchartsReact highcharts={Highcharts} options={options} />;
 }
 
+export function LiveSeriesChart({
+  points,
+  now,
+  height,
+  yTitle,
+}: {
+  points: Array<[number, number]>;
+  now: number;
+  height: number;
+  yTitle: string;
+}) {
+  const options = useMemo<Highcharts.Options>(() => {
+    const relative = points.map(
+      ([at, value]) => [Math.round(((at - now) / 1000) * 10) / 10, value] as [number, number],
+    );
+    let yMin = -1;
+    let yMax = 1;
+    if (relative.length > 0) {
+      const values = relative.map((point) => point[1]);
+      const low = Math.min(...values);
+      const high = Math.max(...values);
+      const span = high - low;
+      const pad = span === 0 ? 1 : span * 0.1;
+      yMin = low - pad;
+      yMax = high + pad;
+    }
+
+    return {
+      chart: baseChart(height, 28),
+      title: { text: undefined },
+      credits: { enabled: false },
+      legend: { enabled: false },
+      tooltip: tooltip(),
+      xAxis: {
+        min: -15,
+        max: 0,
+        tickInterval: 3,
+        title: { text: "Time (s)", style: labelStyle },
+        lineColor: line,
+        tickColor: line,
+        labels: { style: labelStyle, format: "{value}s" },
+      },
+      yAxis: {
+        min: yMin,
+        max: yMax,
+        title: { text: yTitle, style: labelStyle },
+        gridLineColor: line,
+        labels: {
+          style: labelStyle,
+          formatter() {
+            return formatNumber(Number(this.value));
+          },
+        },
+      },
+      plotOptions: sharedPlot,
+      series: [
+        {
+          type: "line",
+          name: yTitle,
+          data: relative,
+          color: blue,
+          lineWidth: 2.4,
+        },
+      ],
+    };
+  }, [height, now, points, yTitle]);
+
+  return <HighchartsReact highcharts={Highcharts} options={options} />;
+}
+
 function nearestIndex(points: Array<[number, number]>, x: number) {
   if (points.length === 0) {
     return 0;
