@@ -33,6 +33,7 @@ function loadEnvFile(file: string) {
 
 loadEnvFile(resolve(here, "../.env"));
 loadEnvFile(resolve(here, "../../.env"));
+loadEnvFile(resolve(here, "../../../backend/.env"));
 
 export function appUrl() {
   if (process.env.APP_URL) {

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm ci --prefix apps/web/dashboard && npm run build --prefix apps/web/dashboard",
+  "outputDirectory": "apps/web/dashboard/frontend/dist",
+  "fluid": true,
+  "rewrites": [
+    { "source": "/impulse-receive-data", "destination": "/api/impulse-receive-data" },
+    { "source": "/(.*)", "destination": "/index.html" }
+  ],
+  "functions": {
+    "api/[[...path]].mjs": {
+      "maxDuration": 30
+    },
+    "api/impulse-receive-data.mjs": {
+      "maxDuration": 300
+    }
+  }
+}

@@ -113,20 +113,35 @@ export function registerAuth(app: Express) {
       [email],
     );
     const current = existing.rows[0];
-    if (current?.email_verified) {
-      res.status(409).json({ error: "An account with that email already exists." });
+    if (current?.email_verified && current.password_hash) {
+      res.status(409).json({ error: "An account with that email already exists. Log in instead." });
       return;
     }
+    let userId = current?.id;
     if (current) {
       await pool.query(`UPDATE users SET password_hash = $2, provider = 'password' WHERE id = $1`, [
         current.id,
         passwordHash,
       ]);
     } else {
-      await pool.query(
-        `INSERT INTO users (email, password_hash, email_verified, provider) VALUES ($1, $2, false, 'password')`,
+      const inserted = await pool.query<{ id: string }>(
+        `INSERT INTO users (email, password_hash, email_verified, provider)
+         VALUES ($1, $2, false, 'password')
+         RETURNING id`,
         [email, passwordHash],
       );
+      userId = inserted.rows[0]?.id;
+    }
+    if (!userId) {
+      res.status(500).json({ error: "The account could not be created." });
+      return;
+    }
+
+    if (!process.env.SMTP_HOST) {
+      await pool.query(`UPDATE users SET email_verified = true WHERE id = $1`, [userId]);
+      setSessionCookie(res, await createSession(userId));
+      res.status(201).json({ email });
+      return;
     }
 
     try {

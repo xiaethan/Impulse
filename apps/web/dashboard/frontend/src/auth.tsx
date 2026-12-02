@@ -337,14 +337,14 @@ function LoginPage({ onSuccess }: { onSuccess: () => void }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, code }),
       });
-      const body = (await response.json()) as AuthResponse;
+      const body = await readBody(response);
       if (!response.ok || !body.email) {
         setError(body.error ?? "That code is incorrect.");
         return;
       }
       onSuccess();
-    } catch {
-      setError("The server is unavailable. Check that the API and PostgreSQL are running.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "The server is unavailable. Check that the API and PostgreSQL are running.");
     } finally {
       setSubmitting(false);
     }
@@ -359,7 +359,7 @@ function LoginPage({ onSuccess }: { onSuccess: () => void }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email }),
       });
-      const body = (await response.json()) as AuthResponse;
+      const body = await readBody(response);
       if (!response.ok) {
         setError(body.error ?? "Could not send a new code.");
         return;
@@ -429,7 +429,7 @@ function LoginPage({ onSuccess }: { onSuccess: () => void }) {
             <p className="auth-lead">
               {mode === "login"
                 ? "Use your email or username and password to open the dashboard."
-                : "Sign up with an email and a password. We'll email you a confirmation code."}
+                : "Sign up with an email and a password. Then choose athlete or coach."}
             </p>
             <div className="auth-switch" role="tablist" aria-label="Account">
               <button type="button" role="tab" aria-selected={mode === "login"} onClick={() => switchMode("login")}>
