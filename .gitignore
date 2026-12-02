@@ -1,4 +1,7 @@
 /Users/ethanxia/Desktop/Impulse/images/Screenshot 2026-10-26 at 11.14.34 PM.png
+.env
+**/.env
+
 __pycache__/
 *.pyc
 /image_db/
@@ -29,3 +32,6 @@ sensors/screen/include/replay_samples.h
 # perf_oarlock and test directory
 sensors/oarlock/perf_oarlock
 tests/*
+test_data_db/*
+
+impulse-key-pair.pem

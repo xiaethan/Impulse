@@ -14,11 +14,11 @@
 #include "chart.h"
 #include "config.h"
 #include "screen_ui.h"
+#include "session_log.h"
 #include "stroke.h"
 #if !defined(SCREEN_SIM)
 #include "screen_link.h"
 #include "screen_server.h"
-#include "session_log.h"
 #endif
 
 #if !defined(SCREEN_SIM)
@@ -125,10 +125,6 @@ static bool parse_clock_field(const char *body, const char *key, int *value)
 static void apply_sample(const char *body)
 {
   int32_t value = 0;
-  if (!parse_raw_field(body, &value))
-  {
-    return;
-  }
   float angle = 0.0f;
   float ax = 0.0f;
   float ay = 0.0f;
@@ -136,20 +132,51 @@ static void apply_sample(const char *body)
   float gx = 0.0f;
   float gy = 0.0f;
   float gz = 0.0f;
-  parse_float_field(body, "\"angle\":", &angle);
-  screen_set_angle(angle);
-  parse_float_field(body, "\"ax\":", &ax);
-  parse_float_field(body, "\"ay\":", &ay);
-  parse_float_field(body, "\"az\":", &az);
-  parse_float_field(body, "\"gx\":", &gx);
-  parse_float_field(body, "\"gy\":", &gy);
-  parse_float_field(body, "\"gz\":", &gz);
+  uint8_t present = 0;
+  if (parse_raw_field(body, &value))
+  {
+    present |= SESSION_HAS_RAW;
+  }
+  if (parse_float_field(body, "\"angle\":", &angle))
+  {
+    present |= SESSION_HAS_ANGLE;
+    screen_set_angle(angle);
+  }
+  if (parse_float_field(body, "\"ax\":", &ax))
+  {
+    present |= SESSION_HAS_AX;
+  }
+  if (parse_float_field(body, "\"ay\":", &ay))
+  {
+    present |= SESSION_HAS_AY;
+  }
+  if (parse_float_field(body, "\"az\":", &az))
+  {
+    present |= SESSION_HAS_AZ;
+  }
+  if (parse_float_field(body, "\"gx\":", &gx))
+  {
+    present |= SESSION_HAS_GX;
+  }
+  if (parse_float_field(body, "\"gy\":", &gy))
+  {
+    present |= SESSION_HAS_GY;
+  }
+  if (parse_float_field(body, "\"gz\":", &gz))
+  {
+    present |= SESSION_HAS_GZ;
+  }
+  if (present == 0)
+  {
+    return;
+  }
   const uint32_t at = millis();
-  stroke_push(at, value, angle, ax, ay, az, gx, gy, gz);
-  chart_push_at(at, value);
-#if !defined(SCREEN_SIM)
-  session_log_sample(at, value, angle, ax, ay, az, gx, gy, gz, stroke_metrics().power_w);
-#endif
+  if (present & SESSION_HAS_RAW)
+  {
+    stroke_push(at, value, angle, ax, ay, az, gx, gy, gz);
+    chart_push_at(at, value);
+  }
+  session_log_sample(at, value, angle, ax, ay, az, gx, gy, gz, stroke_metrics().power_w, present);
   int hour = 0;
   int minute = 0;
   int second = 0;
@@ -700,7 +727,6 @@ static void poll_oarlock()
   ScreenOarlock chosen;
   if (!screen_take_oarlock(&chosen))
   {
-    session_log_stop();
     if (espnow_held)
     {
       espnow_held = false;
@@ -1003,17 +1029,21 @@ void setup()
 
 void loop()
 {
+  const uint32_t loop_started = micros();
   screen_poll();
   poll_serial();
 #if !defined(SCREEN_SIM)
   poll_wifi_samples();
   screen_link_poll();
-  session_log_poll();
 #endif
+  session_log_poll();
   poll_oarlock();
   poll_time();
   poll_power();
   poll_pair();
   screen_set_link(WiFi.status() == WL_CONNECTED);
   screen_draw();
+#if !defined(SCREEN_SIM)
+  session_log_note_loop(static_cast<uint32_t>(micros() - loop_started));
+#endif
 }

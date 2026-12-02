@@ -19,8 +19,16 @@ function lanIp(ip: string) {
   return parts.length === 4 && parts.every((part) => Number.isInteger(part) && part >= 0 && part <= 255);
 }
 
+function isSessionFile(name: string) {
+  return (
+    /^session-[A-Za-z0-9._-]+\.json$/.test(name) ||
+    /^\d{8}-\d{6}_[2-9A-HJ-NP-Z]{8}(?:-\d+)?\.ndjson$/.test(name) ||
+    /^\d+_[2-9A-HJ-NP-Z]{8}(?:-\d+)?\.ndjson$/.test(name)
+  );
+}
+
 function startedAt(name: string) {
-  const match = /^session-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(name);
+  const match = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(name);
   if (!match) {
     return new Date();
   }
@@ -47,32 +55,57 @@ function parseSession(text: string): unknown {
   }
 }
 
+function pushSample(rows: Sample[], record: { t?: unknown; raw?: unknown; angle?: unknown; w?: unknown }, last: number) {
+  if (typeof record.t !== "number") {
+    return last;
+  }
+  let t = Math.round(record.t);
+  if (t <= last) {
+    t = last + 1;
+  }
+  rows.push({
+    t,
+    raw: typeof record.raw === "number" ? record.raw : 0,
+    angle: typeof record.angle === "number" ? record.angle : 0,
+    power: typeof record.w === "number" ? record.w : 0,
+  });
+  return t;
+}
+
 function samplesFrom(text: string): Sample[] | null {
-  const parsed = parseSession(text);
-  if (!Array.isArray(parsed)) {
-    return null;
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return [];
   }
   const rows: Sample[] = [];
   let last = -1;
-  for (const item of parsed) {
-    if (!item || typeof item !== "object") {
+  if (trimmed.startsWith("[")) {
+    const parsed = parseSession(trimmed);
+    if (!Array.isArray(parsed)) {
+      return null;
+    }
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") {
+        continue;
+      }
+      last = pushSample(rows, item as { t?: unknown; raw?: unknown; angle?: unknown; w?: unknown }, last);
+    }
+    return rows;
+  }
+  if (!trimmed.startsWith("{")) {
+    return null;
+  }
+  for (const line of trimmed.split("\n")) {
+    const item = line.trim().replace(/,$/, "");
+    if (!item) {
       continue;
     }
-    const record = item as { t?: unknown; raw?: unknown; angle?: unknown; w?: unknown };
-    if (typeof record.t !== "number" || typeof record.raw !== "number") {
+    try {
+      const record = JSON.parse(item) as { t?: unknown; raw?: unknown; angle?: unknown; w?: unknown };
+      last = pushSample(rows, record, last);
+    } catch {
       continue;
     }
-    let t = Math.round(record.t);
-    if (t <= last) {
-      t = last + 1;
-    }
-    last = t;
-    rows.push({
-      t,
-      raw: record.raw,
-      angle: typeof record.angle === "number" ? record.angle : 0,
-      power: typeof record.w === "number" ? record.w : 0,
-    });
   }
   return rows;
 }
@@ -114,7 +147,7 @@ export async function importScreenSessions(screenId: string, ip: string) {
     const body = (await listed.json()) as { files?: unknown };
     const files = Array.isArray(body.files) ? body.files.filter((name): name is string => typeof name === "string") : [];
     for (const name of files) {
-      if (!/^session-[A-Za-z0-9._-]+\.json$/.test(name)) {
+      if (!isSessionFile(name)) {
         continue;
       }
       const existing = await pool.query<{ id: string }>(`SELECT id FROM practice_sessions WHERE mock_id = $1 LIMIT 1`, [name]);
@@ -134,6 +167,17 @@ export async function importScreenSessions(screenId: string, ip: string) {
       }
       await mkdir(bucket, { recursive: true });
       await writeFile(path.join(bucket, name), text);
+      if (name.endsWith(".ndjson")) {
+        const metaName = `${name.slice(0, -".ndjson".length)}.json`;
+        try {
+          const meta = await fetch(`http://${ip}/sessions/${metaName}`, { signal: AbortSignal.timeout(4000) });
+          if (meta.ok) {
+            await writeFile(path.join(bucket, metaName), await meta.text());
+          }
+        } catch {
+          /* The workout file is already saved. The metadata file can arrive on a later pull. */
+        }
+      }
       const coach = await pool.query<{ coach_id: string }>(
         `SELECT boats.coach_id
          FROM boat_seats

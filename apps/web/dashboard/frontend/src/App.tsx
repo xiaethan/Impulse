@@ -63,7 +63,7 @@ export function App() {
   const [createError, setCreateError] = useState("");
   const [creating, setCreating] = useState(false);
   const [doc, setDoc] = useState<DocId | null>(null);
-  const { userId, email, username, role, team, logout, joinTeam, createTeam, applyAccount } = useAuth();
+  const { userId, email, username, role, photoUrl, team, logout, joinTeam, createTeam, applyAccount } = useAuth();
   const initials = initialsFromEmail(username || email);
 
   const mySessions = useMySessions(userId);
@@ -256,7 +256,12 @@ export function App() {
           </nav>
         </div>
         <div className="top-actions">
-          {role === "athlete" && team && <span className="team team-name">{team.name || "Team"}</span>}
+          {role === "athlete" && team && (
+            <span className="team team-name">
+              {team.logoUrl && <img className="logo-mark" src={team.logoUrl} alt="" />}
+              {team.name || "Team"}
+            </span>
+          )}
           {role === "coach" && (
             <button
               className="team"
@@ -266,7 +271,7 @@ export function App() {
                 setTeamScreen(true);
               }}
             >
-              <span className="join-plus" aria-hidden="true">+</span>
+              {team?.logoUrl ? <img className="logo-mark" src={team.logoUrl} alt="" /> : <span className="join-plus" aria-hidden="true">+</span>}
               <span>{team?.name || team?.code || "Create Team"}</span>
             </button>
           )}
@@ -280,12 +285,12 @@ export function App() {
                 setProfileOpen((open) => !open);
               }}
             >
-              <span className="avatar">{initials}</span>
+              <Avatar initials={initials} src={photoUrl} />
             </button>
             {profileOpen && (
               <div className="menu profile-menu" role="menu">
                 <div className="profile-card">
-                  <span className="avatar">{initials}</span>
+                  <Avatar initials={initials} src={photoUrl} />
                   <div>
                     <strong>{username || email}</strong>
                     {username && <small>{email}</small>}
@@ -321,6 +326,7 @@ export function App() {
           {team ? (
             <section className="team-form">
               <h1>{team.name}</h1>
+              <TeamLogo onAccount={applyAccount} />
               {team.location && <p className="auth-lead">{team.location}</p>}
               <p className="auth-lead">Athletes join with this code.</p>
               <p className="team-code">{team.code}</p>
@@ -1713,7 +1719,124 @@ function displayName(member: TeamAthlete) {
   return member.username || member.email;
 }
 
+function Avatar({ initials, src, large = false }: { initials: string; src?: string | null; large?: boolean }) {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    setHidden(false);
+  }, [src]);
+  const className = large ? "avatar avatar-lg" : "avatar";
+  if (src && !hidden) {
+    return <img className={className} src={src} alt="" onError={() => setHidden(true)} />;
+  }
+  return <span className={className}>{initials}</span>;
+}
+
+function ImagePicker({
+  field,
+  path,
+  label,
+  hasImage,
+  onAccount,
+}: {
+  field: "photo" | "logo";
+  path: string;
+  label: string;
+  hasImage: boolean;
+  onAccount: (account: Account) => void;
+}) {
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function upload(file: File) {
+    setError("");
+    setNote("");
+    setBusy(true);
+    try {
+      const body = new FormData();
+      body.set(field, file);
+      const response = await fetch(path, { method: "POST", body });
+      const payload = (await response.json()) as Account & { error?: string };
+      if (!response.ok) {
+        setError(payload.error ?? "Could not upload that image.");
+        return;
+      }
+      onAccount(payload);
+      setNote("Saved.");
+    } catch {
+      setError("Could not upload that image.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    setError("");
+    setNote("");
+    setBusy(true);
+    try {
+      const response = await fetch(path, { method: "DELETE" });
+      const payload = (await response.json()) as Account & { error?: string };
+      if (!response.ok) {
+        setError(payload.error ?? "Could not remove that image.");
+        return;
+      }
+      onAccount(payload);
+      setNote("Removed.");
+    } catch {
+      setError("Could not remove that image.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="image-actions">
+      <label className={busy ? "auth-submit file-pick busy" : "auth-submit file-pick"}>
+        {busy ? "Saving" : label}
+        <input
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          disabled={busy}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (file) {
+              void upload(file);
+            }
+          }}
+        />
+      </label>
+      {hasImage && (
+        <button className="ghost" type="button" disabled={busy} onClick={() => void remove()}>
+          Remove
+        </button>
+      )}
+      {error && (
+        <p className="auth-error" role="alert">
+          {error}
+        </p>
+      )}
+      {note && <p className="account-note">{note}</p>}
+    </div>
+  );
+}
+
+function TeamLogo({ onAccount }: { onAccount: (account: Account) => void }) {
+  const { team } = useAuth();
+  if (!team) {
+    return null;
+  }
+  return (
+    <div className="photo-row">
+      {team.logoUrl ? <img className="logo-preview" src={team.logoUrl} alt="" /> : <span className="logo-preview empty">Logo</span>}
+      <ImagePicker field="logo" path="/api/teams/logo" label="Upload logo" hasImage={Boolean(team.logoUrl)} onAccount={onAccount} />
+    </div>
+  );
+}
+
 function TeamPage() {
+  const { team } = useAuth();
   const [members, setMembers] = useState<TeamAthlete[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [error, setError] = useState("");
@@ -1788,6 +1911,7 @@ function TeamPage() {
       <main className="stage">
         <div className="page">
           <header className="page-head">
+            {team?.logoUrl && <img className="logo-preview" src={team.logoUrl} alt="" />}
             <h1>Team</h1>
             <p>
               {members.length === 0
@@ -1969,10 +2093,11 @@ type ProfileRecord = {
   email: string;
   username: string | null;
   role: "athlete" | "coach" | null;
+  photoUrl: string | null;
   provider: string;
   hasPassword: boolean;
   memberSince: string | null;
-  team: { name: string | null; location: string | null } | null;
+  team: { name: string | null; location: string | null; logoUrl?: string | null } | null;
   stats: {
     sessions: number;
     meters: number;
@@ -2107,6 +2232,19 @@ function ProfilePage({ onAccount }: { onAccount: (account: Account) => void }) {
   return (
     <main className="account-page">
       <h1>Profile</h1>
+      <div className="photo-row">
+        <Avatar initials={initialsFromEmail(username || profile?.email || "")} src={profile?.photoUrl} large />
+        <ImagePicker
+          field="photo"
+          path="/api/profile/photo"
+          label="Upload photo"
+          hasImage={Boolean(profile?.photoUrl)}
+          onAccount={(account) => {
+            onAccount(account);
+            setProfile((current) => (current ? { ...current, photoUrl: account.photoUrl, username: account.username } : current));
+          }}
+        />
+      </div>
       <p className="account-lead">
         {profile?.role === "coach" ? "Coach" : "Athlete"}
         {profile?.team?.name ? ` · ${profile.team.name}` : ""}

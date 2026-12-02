@@ -150,7 +150,9 @@ export function registerAuth(app: Express) {
     }
 
     const result = await pool.query<UserRecord>(
-      `SELECT id, email, password_hash, email_verified FROM users WHERE email = $1 OR username = $1`,
+      `SELECT id, email, password_hash, email_verified
+       FROM users
+       WHERE lower(email) = $1 OR lower(username) = $1`,
       [login],
     );
     const user = result.rows[0];
@@ -159,17 +161,7 @@ export function registerAuth(app: Express) {
       return;
     }
     if (!user.email_verified) {
-      try {
-        const delivery = await issueCode(user.email);
-        res.json(verifyPayload(user.email, delivery));
-      } catch (error) {
-        if (error instanceof Error && error.message === "WAIT") {
-          res.json(verifyPayload(user.email, process.env.SMTP_HOST ? "email" : "log"));
-          return;
-        }
-        res.status(502).json({ error: "The confirmation email could not be sent." });
-      }
-      return;
+      await pool.query(`UPDATE users SET email_verified = true WHERE id = $1`, [user.id]);
     }
 
     setSessionCookie(res, await createSession(user.id));
@@ -893,7 +885,7 @@ export function registerAuth(app: Express) {
     );
     res.json({
       sessions: result.rows.map((row) => {
-        const recorded = row.mock_id.startsWith("session-");
+        const recorded = row.mock_id.startsWith("session-") || row.mock_id.endsWith(".ndjson");
         const minutes = Math.max(1, Math.round((row.duration_s ?? 0) / 60));
         return {
           id: row.id,
@@ -1395,19 +1387,29 @@ function readBoatInput(body: { name?: unknown; shellType?: unknown; notes?: unkn
   return { ok: true as const, name, shellType, notes: notes || null };
 }
 
-async function accountPayload(userId: string) {
+function imageUrl(path: string, key: string | null) {
+  if (!key) {
+    return null;
+  }
+  return `${path}?v=${encodeURIComponent(key)}`;
+}
+
+export async function accountPayload(userId: string) {
   const result = await pool.query<{
     id: string;
     email: string;
     username: string | null;
     role: "athlete" | "coach" | null;
+    photo_key: string | null;
     team_id: string | null;
     code: string | null;
     name: string | null;
     location: string | null;
     member_count: number | null;
+    logo_key: string | null;
   }>(
-    `SELECT users.id, users.email, users.username, users.role, users.team_id, teams.code, teams.name, teams.location, teams.member_count
+    `SELECT users.id, users.email, users.username, users.role, users.photo_key, users.team_id,
+            teams.code, teams.name, teams.location, teams.member_count, teams.logo_key
      FROM users
      LEFT JOIN teams ON teams.id = users.team_id
      WHERE users.id = $1`,
@@ -1419,6 +1421,7 @@ async function accountPayload(userId: string) {
     email: row.email,
     username: row.username,
     role: row.role,
+    photoUrl: imageUrl("/api/profile/photo", row.photo_key),
     team: row.team_id
       ? {
           id: row.team_id,
@@ -1426,6 +1429,7 @@ async function accountPayload(userId: string) {
           name: row.name,
           location: row.location,
           memberCount: row.member_count,
+          logoUrl: imageUrl("/api/teams/logo", row.logo_key),
         }
       : null,
   };

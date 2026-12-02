@@ -35,5 +35,12 @@ loadEnvFile(resolve(here, "../.env"));
 loadEnvFile(resolve(here, "../../.env"));
 
 export function appUrl() {
-  return (process.env.APP_URL ?? "http://localhost:5173").replace(/\/$/, "");
+  if (process.env.APP_URL) {
+    return process.env.APP_URL.replace(/\/$/, "");
+  }
+  const hosted = process.env.VERCEL_PROJECT_PRODUCTION_URL ?? process.env.VERCEL_URL;
+  if (hosted) {
+    return `https://${hosted.replace(/\/$/, "")}`;
+  }
+  return "http://localhost:5173";
 }

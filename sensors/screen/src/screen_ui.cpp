@@ -9,6 +9,7 @@
 #include "chart.h"
 #include "config.h"
 #include "screen_ui.h"
+#include "session_log.h"
 #include "stroke.h"
 
 #if defined(SCREEN_SIM)
@@ -16,6 +17,7 @@
 #else
 #include <Preferences.h>
 #include <Wire.h>
+#include "screen_link.h"
 #include "screen_server.h"
 #endif
 
@@ -102,9 +104,12 @@ static const uint16_t WHITE = 0xFFFF;
 
 static const int TOP_H = 16;
 static const int BAT_H = 10;
-static const int FOOT_Y = 300;
 static const int SPLIT = (SCREEN_WIDTH * 65) / 100;
-static const int PAGE_COUNT = 3;
+static const int PAGE_HISTORY = 0;
+static const int PAGE_HOME = 1;
+static const int PAGE_SETTINGS = 2;
+static const int PAGE_STRAIN = 3;
+static const int PAGE_COUNT = 4;
 
 enum Metric
 {
@@ -120,7 +125,7 @@ enum Metric
   METRIC_COUNT
 };
 
-static int page = 0;
+static int page = PAGE_HOME;
 static int graph_mode = 2;
 static int slot_metric[3] = {METRIC_POWER, METRIC_CATCH, METRIC_SPM};
 static bool link_on = false;
@@ -143,8 +148,10 @@ static uint32_t last_sample_ms = 0;
 static float strain_angle = 0.0f;
 static bool strain_angle_known = false;
 static const uint32_t SLEEP_AFTER_MS = 60000;
-static const int BUTTON_Y = 268;
-static const int BUTTON_H = 28;
+static const int BUTTON_X = 12;
+static const int BUTTON_H = 42;
+static const int BUTTON_Y = SCREEN_HEIGHT - 8 - BUTTON_H;
+static const int RECORD_W = SCREEN_WIDTH - BUTTON_X * 2;
 static char device_id[9] = "--------";
 static char device_label[12] = "---- ----";
 static const int OARLOCK_MAX = 5;
@@ -155,6 +162,21 @@ static int oarlock_count = 0;
 static int oarlock_choice = -1;
 static bool ready = false;
 static bool dirty = true;
+static bool live_dirty = false;
+static const uint32_t GRAPH_FRAME_MS = 80;
+static const uint32_t RECORD_HOLD_MS = 700;
+
+enum RecordState
+{
+  REC_IDLE = 0,
+  REC_RUN = 1,
+  REC_PAUSE = 2
+};
+
+static int rec_state = REC_IDLE;
+static bool record_arm = false;
+static bool record_fired = false;
+static uint32_t record_ms = 0;
 
 static bool clock_set = false;
 static int clock_hour = 0;
@@ -168,7 +190,24 @@ static int touch_y = 0;
 static int origin_x = 0;
 static int origin_y = 0;
 static int slide_x = 0;
-static int pan_px = 0;
+static int pan_px = -SCREEN_WIDTH;
+static SessionEntry history_rows[SESSION_LIST_MAX];
+static SessionStore history_store = {};
+static int history_count = 0;
+static uint32_t history_rev = 0;
+static int history_shift = 0;
+static int history_grab = 0;
+static bool history_scroll_arm = false;
+static char history_pick[56] = "";
+static const int CARD_X = 10;
+static const int CARD_W = SCREEN_WIDTH - 20;
+static const int STORE_VALUE_Y = 30;
+static const int DEVICE_Y = 82;
+static const int DEVICE_H = 46;
+static const int LIST_Y = 134;
+static const int LIST_BOTTOM = BUTTON_Y - 8;
+static const int ROW_TOP = 154;
+static const int ROW_H = 30;
 static bool drag_page = false;
 static bool drag_other = false;
 static int grab_pan = 0;
@@ -596,34 +635,6 @@ static void draw_status()
   }
 }
 
-static void draw_dots()
-{
-  const int y = 310;
-  const int gap = 14;
-  const int origin = SCREEN_WIDTH / 2 - ((PAGE_COUNT - 1) * gap) / 2;
-  for (int i = 0; i < PAGE_COUNT; i++)
-  {
-    const int x = origin + i * gap;
-    int shown = (-pan_px + SCREEN_WIDTH / 2) / SCREEN_WIDTH;
-    if (shown < 0)
-    {
-      shown = 0;
-    }
-    if (shown >= PAGE_COUNT)
-    {
-      shown = PAGE_COUNT - 1;
-    }
-    if (i == shown)
-    {
-      canvas.fillCircle(x, y, 3, INK);
-    }
-    else
-    {
-      canvas.drawCircle(x, y, 3, INK);
-    }
-  }
-}
-
 static void draw_metric_slot(int index, int y, int h)
 {
   char value[24];
@@ -645,9 +656,10 @@ static void draw_metric_slot(int index, int y, int h)
 
 static void draw_home()
 {
-  canvas.drawFastVLine(slide_x + SPLIT, TOP_H, FOOT_Y - TOP_H, HAIR);
-  draw_graphs(slide_x + 4, TOP_H + 4, SPLIT - 8, FOOT_Y - TOP_H - 8);
-  const int body = FOOT_Y - TOP_H;
+  const int bottom = BUTTON_Y;
+  canvas.drawFastVLine(slide_x + SPLIT, TOP_H, bottom - TOP_H, HAIR);
+  draw_graphs(slide_x + 4, TOP_H + 4, SPLIT - 8, bottom - TOP_H - 8);
+  const int body = bottom - TOP_H;
   const int slot_h = body / 3;
   for (int i = 0; i < 3; i++)
   {
@@ -730,7 +742,7 @@ static void draw_strain()
   const int left = slide_x + 58;
   const int right = slide_x + SCREEN_WIDTH - 16;
   const int top = 48;
-  const int bottom = 268;
+  const int bottom = BUTTON_Y;
   canvas.drawRect(left, top, right - left, bottom - top, INK);
   canvas.drawRect(left + 1, top + 1, right - left - 2, bottom - top - 2, INK);
 
@@ -832,7 +844,7 @@ static void draw_angle_caption()
   canvas.setTextSize(2);
   canvas.setTextDatum(textdatum_t::top_center);
   canvas.setTextColor(INK, PAPER);
-  canvas.drawString(line, slide_x + SCREEN_WIDTH / 2, 276);
+  canvas.drawString(line, slide_x + SCREEN_WIDTH / 2, BUTTON_Y + 8);
 }
 
 static void draw_settings()
@@ -875,7 +887,7 @@ static void draw_settings()
   draw_setting_row(6, "Auto sleep", auto_sleep ? "On" : "Off");
 
   const int gap = 8;
-  const int margin = 12;
+  const int margin = BUTTON_X;
   const int button_w = (SCREEN_WIDTH - margin * 2 - gap) / 2;
   draw_action_button(margin, button_w, "Unpair device");
   draw_action_button(margin + button_w + gap, button_w, "Power off");
@@ -883,11 +895,33 @@ static void draw_settings()
 
 static void draw_action_button(int x, int w, const char *label)
 {
-  canvas.fillRect(slide_x + x, BUTTON_Y, w, BUTTON_H, INK);
+  canvas.fillRoundRect(slide_x + x, BUTTON_Y, w, BUTTON_H, 6, INK);
   canvas.setTextSize(2);
   canvas.setTextDatum(textdatum_t::middle_center);
   canvas.setTextColor(WHITE, INK);
   canvas.drawString(label, slide_x + x + w / 2, BUTTON_Y + BUTTON_H / 2);
+}
+
+static const char *record_label()
+{
+  if (rec_state == REC_RUN)
+  {
+    return "Pause (hold to stop)";
+  }
+  if (rec_state == REC_PAUSE)
+  {
+    return "Resume (hold to stop)";
+  }
+  return "Start";
+}
+
+static void draw_record_button()
+{
+  canvas.fillRoundRect(slide_x + BUTTON_X, BUTTON_Y, RECORD_W, BUTTON_H, 6, INK);
+  canvas.setTextSize(2);
+  canvas.setTextDatum(textdatum_t::middle_center);
+  canvas.setTextColor(WHITE, INK);
+  canvas.drawString(record_label(), slide_x + BUTTON_X + RECORD_W / 2, BUTTON_Y + BUTTON_H / 2);
 }
 
 static int brightness_duty()
@@ -1021,6 +1055,407 @@ static bool show_chart()
 #endif
 }
 
+static bool upload_link()
+{
+#if defined(SCREEN_SIM)
+  return false;
+#else
+  return screen_link_connected();
+#endif
+}
+
+static void upload_device(char *out, size_t cap)
+{
+  if (out == nullptr || cap == 0)
+  {
+    return;
+  }
+#if defined(SCREEN_SIM)
+  out[0] = '\0';
+#else
+  screen_link_device(out, cap);
+#endif
+}
+
+static void show_home()
+{
+  page = PAGE_HOME;
+  pan_px = -PAGE_HOME * SCREEN_WIDTH;
+  animating = false;
+}
+
+static int nearest_page(int pan)
+{
+  int shown = (-pan + SCREEN_WIDTH / 2) / SCREEN_WIDTH;
+  if (shown < 0)
+  {
+    shown = 0;
+  }
+  if (shown >= PAGE_COUNT)
+  {
+    shown = PAGE_COUNT - 1;
+  }
+  return shown;
+}
+
+static int history_view_h()
+{
+  return LIST_BOTTOM - ROW_TOP;
+}
+
+static void clamp_history()
+{
+  int max_shift = history_count * ROW_H - history_view_h();
+  if (max_shift < 0)
+  {
+    max_shift = 0;
+  }
+  if (history_shift < 0)
+  {
+    history_shift = 0;
+  }
+  if (history_shift > max_shift)
+  {
+    history_shift = max_shift;
+  }
+}
+
+static void format_bytes(uint64_t bytes, char *out, size_t cap)
+{
+  if (bytes == 0)
+  {
+    std::snprintf(out, cap, "0.0 MB");
+    return;
+  }
+  const uint64_t kb = 1024ULL;
+  const uint64_t mb = kb * 1024ULL;
+  const uint64_t gb = mb * 1024ULL;
+  if (bytes >= gb)
+  {
+    const unsigned tenths = static_cast<unsigned>((bytes * 10ULL) / gb);
+    std::snprintf(out, cap, "%u.%u GB", tenths / 10u, tenths % 10u);
+    return;
+  }
+  if (bytes >= mb)
+  {
+    const unsigned tenths = static_cast<unsigned>((bytes * 10ULL) / mb);
+    if (tenths >= 100u)
+    {
+      std::snprintf(out, cap, "%u MB", (tenths + 5u) / 10u);
+    }
+    else
+    {
+      std::snprintf(out, cap, "%u.%u MB", tenths / 10u, tenths % 10u);
+    }
+    return;
+  }
+  if (bytes >= kb)
+  {
+    std::snprintf(out, cap, "%u KB", static_cast<unsigned>((bytes + kb / 2ULL) / kb));
+    return;
+  }
+  std::snprintf(out, cap, "%u B", static_cast<unsigned>(bytes));
+}
+
+static void format_when(const char *stamp, char *out, size_t cap)
+{
+  int year = 0;
+  int month = 0;
+  int day = 0;
+  int hour = 0;
+  int minute = 0;
+  int second = 0;
+  if (std::sscanf(stamp, "%d-%d-%d %d:%d:%d", &year, &month, &day, &hour, &minute, &second) != 6)
+  {
+    std::snprintf(out, cap, "%s", stamp);
+    return;
+  }
+  static const char *months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+  const char *mon = month >= 1 && month <= 12 ? months[month - 1] : "---";
+  if (hour12)
+  {
+    const char *suffix = hour >= 12 ? "PM" : "AM";
+    int shown = hour % 12;
+    if (shown == 0)
+    {
+      shown = 12;
+    }
+    std::snprintf(out, cap, "%s %d, %d:%02d %s", mon, day, shown, minute, suffix);
+    return;
+  }
+  std::snprintf(out, cap, "%s %d, %02d:%02d", mon, day, hour, minute);
+  (void)year;
+  (void)second;
+}
+
+static int draw_pill(int right, int y, const char *text)
+{
+  canvas.setTextSize(1);
+  const int width = canvas.textWidth(text) + 12;
+  const int height = 14;
+  const int x = right - width;
+  canvas.fillRoundRect(slide_x + x, y, width, height, 4, INK);
+  canvas.setTextDatum(textdatum_t::middle_center);
+  canvas.setTextColor(WHITE, INK);
+  canvas.drawString(text, slide_x + x + width / 2, y + height / 2);
+  return width;
+}
+
+static void draw_meter(int x, int y, int w, int h, int percent)
+{
+  canvas.fillRoundRect(slide_x + x, y, w, h, h / 2, HAIR);
+  if (percent <= 0)
+  {
+    return;
+  }
+  int fill = (w * percent) / 100;
+  if (fill < 8)
+  {
+    fill = 8;
+  }
+  if (fill > w)
+  {
+    fill = w;
+  }
+  canvas.fillRoundRect(slide_x + x, y, fill, h, h / 2, INK);
+}
+
+static void draw_sheet(int x, int y, uint16_t color)
+{
+  canvas.drawRect(x, y, 9, 11, color);
+  canvas.drawFastHLine(x + 2, y + 3, 5, color);
+  canvas.drawFastHLine(x + 2, y + 6, 5, color);
+}
+
+static void draw_laptop(int x, int y, uint16_t color)
+{
+  canvas.drawRect(x, y, 14, 9, color);
+  canvas.drawFastHLine(x - 1, y + 11, 16, color);
+}
+
+static void draw_check(int x, int y, uint16_t color)
+{
+  canvas.drawLine(x, y + 4, x + 3, y + 7, color);
+  canvas.drawLine(x + 1, y + 4, x + 3, y + 8, color);
+  canvas.drawLine(x + 3, y + 7, x + 9, y, color);
+  canvas.drawLine(x + 3, y + 8, x + 9, y + 1, color);
+}
+
+static void draw_black_button(int x, int w, const char *label)
+{
+  canvas.fillRoundRect(slide_x + x, BUTTON_Y, w, BUTTON_H, 6, INK);
+  canvas.setTextSize(2);
+  canvas.setTextDatum(textdatum_t::middle_center);
+  canvas.setTextColor(WHITE, INK);
+  canvas.drawString(label, slide_x + x + w / 2, BUTTON_Y + BUTTON_H / 2);
+}
+
+static void draw_history_buttons()
+{
+  if (history_pick[0] == '\0')
+  {
+    draw_black_button(BUTTON_X, RECORD_W, "Upload all sessions");
+    return;
+  }
+  const int gap = 8;
+  const int button_w = (SCREEN_WIDTH - BUTTON_X * 2 - gap) / 2;
+  draw_black_button(BUTTON_X, button_w, "Upload session");
+  draw_black_button(BUTTON_X + button_w + gap, button_w, "Delete session");
+}
+
+static void draw_history()
+{
+  const bool linked = upload_link();
+  char device[33];
+  upload_device(device, sizeof(device));
+  if (device[0] == '\0' && linked)
+  {
+    std::snprintf(device, sizeof(device), "Dashboard");
+  }
+
+  canvas.setTextSize(1);
+  canvas.setTextDatum(textdatum_t::top_left);
+  canvas.setTextColor(INK, PAPER);
+  canvas.drawString("STORAGE", slide_x + CARD_X, 18);
+
+  char amount[16];
+  format_bytes(history_store.used_bytes, amount, sizeof(amount));
+  canvas.setTextSize(3);
+  canvas.drawString(amount, slide_x + CARD_X, STORE_VALUE_Y);
+  if (linked)
+  {
+    draw_pill(CARD_X + CARD_W, STORE_VALUE_Y + 5, "Ready to upload");
+  }
+
+  char waiting[48];
+  if (history_count <= 0)
+  {
+    std::snprintf(waiting, sizeof(waiting), "No sessions waiting to upload");
+  }
+  else if (history_count == 1)
+  {
+    std::snprintf(waiting, sizeof(waiting), "1 session waiting to upload");
+  }
+  else
+  {
+    std::snprintf(waiting, sizeof(waiting), "%d sessions waiting to upload", history_count);
+  }
+  canvas.setTextSize(1);
+  canvas.setTextDatum(textdatum_t::top_left);
+  canvas.setTextColor(INK, PAPER);
+  canvas.drawString(waiting, slide_x + CARD_X, 58);
+
+  int percent = 0;
+  if (history_store.card_bytes > 0 && history_store.used_bytes > 0)
+  {
+    percent = static_cast<int>((history_store.used_bytes * 100ULL) / history_store.card_bytes);
+    if (percent < 1)
+    {
+      percent = 1;
+    }
+    if (percent > 100)
+    {
+      percent = 100;
+    }
+  }
+  draw_meter(CARD_X, 70, CARD_W, 6, percent);
+
+  canvas.drawRoundRect(slide_x + CARD_X, DEVICE_Y, CARD_W, DEVICE_H, 6, INK);
+  canvas.setTextSize(1);
+  canvas.setTextDatum(textdatum_t::top_left);
+  canvas.setTextColor(INK, PAPER);
+  canvas.drawString("Nearby device", slide_x + CARD_X + 8, DEVICE_Y + 4);
+  if (!linked)
+  {
+    canvas.setTextSize(2);
+    canvas.setTextDatum(textdatum_t::middle_left);
+    canvas.drawString("No connected devices", slide_x + CARD_X + 8, DEVICE_Y + 30);
+  }
+  else
+  {
+    draw_pill(CARD_X + CARD_W - 8, DEVICE_Y + 4, "Connected");
+    draw_laptop(slide_x + CARD_X + 8, DEVICE_Y + 18, INK);
+    canvas.setTextSize(2);
+    const int room = CARD_W - 64;
+    int fit = canvas.textLength(device, room > 0 ? room : 0);
+    const int full = static_cast<int>(std::strlen(device));
+    if (fit > full)
+    {
+      fit = full;
+    }
+    char shown[40];
+    std::snprintf(shown, sizeof(shown), "%.*s", fit, device);
+    canvas.setTextDatum(textdatum_t::middle_left);
+    canvas.setTextColor(INK, PAPER);
+    canvas.drawString(shown, slide_x + CARD_X + 28, DEVICE_Y + 22);
+    canvas.setTextSize(1);
+    canvas.setTextDatum(textdatum_t::top_left);
+    canvas.drawString("Ready to upload", slide_x + CARD_X + 28, DEVICE_Y + 33);
+    draw_check(slide_x + CARD_X + CARD_W - 22, DEVICE_Y + 26, INK);
+  }
+
+  canvas.drawRoundRect(slide_x + CARD_X, LIST_Y, CARD_W, LIST_BOTTOM - LIST_Y, 6, INK);
+  canvas.setTextSize(2);
+  canvas.setTextDatum(textdatum_t::top_left);
+  canvas.setTextColor(INK, PAPER);
+  canvas.drawString("Recent sessions", slide_x + CARD_X + 8, LIST_Y + 2);
+  char count_text[8];
+  std::snprintf(count_text, sizeof(count_text), "%d", history_count);
+  canvas.setTextSize(1);
+  canvas.setTextDatum(textdatum_t::top_right);
+  canvas.drawString(count_text, slide_x + CARD_X + CARD_W - 8, LIST_Y + 6);
+
+  if (history_count == 0)
+  {
+    canvas.setTextDatum(textdatum_t::middle_center);
+    canvas.drawString("No saved sessions", slide_x + SCREEN_WIDTH / 2, (ROW_TOP + LIST_BOTTOM) / 2);
+    draw_history_buttons();
+    return;
+  }
+
+  canvas.setClipRect(slide_x + CARD_X + 2, ROW_TOP, CARD_W - 4, LIST_BOTTOM - ROW_TOP - 4);
+  for (int i = 0; i < history_count; i++)
+  {
+    const int y = ROW_TOP + i * ROW_H - history_shift;
+    if (y + ROW_H <= ROW_TOP || y >= LIST_BOTTOM)
+    {
+      continue;
+    }
+    const bool on = history_pick[0] != '\0' && std::strcmp(history_pick, history_rows[i].name) == 0;
+    const uint16_t ink = on ? WHITE : INK;
+    const uint16_t paper = on ? INK : PAPER;
+    if (on)
+    {
+      canvas.fillRect(slide_x + CARD_X + 4, y, CARD_W - 8, ROW_H - 2, INK);
+    }
+    char when[32];
+    char size[16];
+    format_when(history_rows[i].when, when, sizeof(when));
+    format_bytes(history_rows[i].bytes, size, sizeof(size));
+    draw_sheet(slide_x + CARD_X + 10, y + 8, ink);
+    canvas.setTextSize(2);
+    canvas.setTextDatum(textdatum_t::middle_left);
+    canvas.setTextColor(ink, paper);
+    canvas.drawString(when, slide_x + CARD_X + 24, y + ROW_H / 2);
+    canvas.setTextDatum(textdatum_t::middle_right);
+    canvas.drawString(size, slide_x + CARD_X + CARD_W - 10, y + ROW_H / 2);
+    if (history_rows[i].ready)
+    {
+      canvas.setTextSize(2);
+      const int size_w = canvas.textWidth(size);
+      canvas.setTextSize(1);
+      canvas.setTextDatum(textdatum_t::middle_right);
+      canvas.setTextColor(ink, paper);
+      canvas.drawString(linked ? "Ready" : "Waiting", slide_x + CARD_X + CARD_W - 16 - size_w, y + ROW_H / 2);
+    }
+    if (!on)
+    {
+      canvas.drawFastHLine(slide_x + CARD_X + 10, y + ROW_H - 1, CARD_W - 20, HAIR);
+    }
+  }
+  canvas.clearClipRect();
+  draw_history_buttons();
+}
+
+static void sync_history()
+{
+  const uint32_t prev = history_rev;
+  uint32_t rev = prev;
+  SessionStore store = history_store;
+  const int count = session_log_copy(history_rows, SESSION_LIST_MAX, &store, &rev);
+  char device[33];
+  upload_device(device, sizeof(device));
+  static bool seen_link = false;
+  static char seen_device[33] = "";
+  const bool linked = upload_link();
+  const bool device_changed = linked != seen_link || std::strcmp(device, seen_device) != 0;
+  seen_link = linked;
+  std::snprintf(seen_device, sizeof(seen_device), "%s", device);
+  if (rev != prev)
+  {
+    history_rev = rev;
+    history_count = count;
+    history_store = store;
+    bool still = history_pick[0] == '\0';
+    for (int i = 0; i < history_count; i++)
+    {
+      if (std::strcmp(history_rows[i].name, history_pick) == 0)
+      {
+        still = true;
+      }
+    }
+    if (!still)
+    {
+      history_pick[0] = '\0';
+    }
+    clamp_history();
+  }
+  if ((rev != prev || device_changed) && (page == PAGE_HISTORY || pan_px > -SCREEN_WIDTH))
+  {
+    dirty = true;
+  }
+}
+
 static void paint()
 {
   if (panel_off)
@@ -1047,11 +1482,16 @@ static void paint()
       }
       slide_x = shift;
       draw_status();
-      if (i == 0)
+      if (i == PAGE_HISTORY)
+      {
+        draw_history();
+      }
+      else if (i == PAGE_HOME)
       {
         draw_home();
+        draw_record_button();
       }
-      else if (i == 1)
+      else if (i == PAGE_SETTINGS)
       {
         draw_settings();
       }
@@ -1061,12 +1501,54 @@ static void paint()
       }
     }
     slide_x = 0;
-    draw_dots();
   }
 #if !defined(SCREEN_SIM)
   canvas.pushSprite(0, 0);
 #endif
   dirty = false;
+  live_dirty = false;
+}
+
+static void push_region(int x, int y, int w, int h)
+{
+#if !defined(SCREEN_SIM)
+  lcd.setClipRect(x, y, w, h);
+  canvas.pushSprite(0, 0);
+  lcd.clearClipRect();
+#else
+  (void)x;
+  (void)y;
+  (void)w;
+  (void)h;
+#endif
+}
+
+static bool paint_live()
+{
+  if (animating || panel_off || !show_chart() || pan_px != -page * SCREEN_WIDTH)
+  {
+    return false;
+  }
+  if (page == PAGE_HISTORY || page == PAGE_SETTINGS)
+  {
+    return true;
+  }
+  slide_x = 0;
+  if (page == PAGE_HOME)
+  {
+    canvas.fillRect(0, TOP_H, SCREEN_WIDTH, BUTTON_Y - TOP_H, PAPER);
+    draw_home();
+    push_region(0, TOP_H, SCREEN_WIDTH, BUTTON_Y - TOP_H);
+    return true;
+  }
+  if (page == PAGE_STRAIN)
+  {
+    canvas.fillRect(0, 36, SCREEN_WIDTH, SCREEN_HEIGHT - 36, PAPER);
+    draw_strain();
+    push_region(0, 36, SCREEN_WIDTH, SCREEN_HEIGHT - 36);
+    return true;
+  }
+  return false;
 }
 
 static void cycle_graph()
@@ -1077,33 +1559,81 @@ static void cycle_graph()
 
 static void on_tap(int x, int y)
 {
-  if (y >= FOOT_Y)
+  if (!show_chart())
   {
-    if (!show_chart())
+    if (y >= OARLOCK_Y)
     {
-      return;
+      const int row = (y - OARLOCK_Y) / OARLOCK_H;
+      if (row >= 0 && row < oarlock_count)
+      {
+        oarlock_choice = oarlock_choice == row ? -1 : row;
+        dirty = true;
+      }
     }
-    page = (x * PAGE_COUNT) / SCREEN_WIDTH;
-    if (page >= PAGE_COUNT)
-    {
-      page = PAGE_COUNT - 1;
-    }
-    pan_px = -page * SCREEN_WIDTH;
-    animating = false;
-    dirty = true;
     return;
   }
-  if (page == 1)
+  if (page == PAGE_HISTORY)
   {
-    if (y >= BUTTON_Y && y < FOOT_Y)
+    if (y >= BUTTON_Y && y < BUTTON_Y + BUTTON_H)
+    {
+      const int gap = 8;
+      const int button_w = (SCREEN_WIDTH - BUTTON_X * 2 - gap) / 2;
+      if (history_pick[0] == '\0')
+      {
+        if (x >= BUTTON_X && x < BUTTON_X + RECORD_W)
+        {
+          session_log_upload(nullptr);
+        }
+      }
+      else if (x >= BUTTON_X && x < BUTTON_X + button_w)
+      {
+        session_log_upload(history_pick);
+      }
+      else if (x >= BUTTON_X + button_w + gap && x < BUTTON_X + button_w * 2 + gap)
+      {
+        session_log_delete(history_pick);
+        history_pick[0] = '\0';
+      }
+      dirty = true;
+      return;
+    }
+    if (y >= ROW_TOP && y < LIST_BOTTOM)
+    {
+      const int row = (history_shift + y - ROW_TOP) / ROW_H;
+      if (row >= 0 && row < history_count)
+      {
+        if (std::strcmp(history_pick, history_rows[row].name) == 0)
+        {
+          history_pick[0] = '\0';
+        }
+        else
+        {
+          std::snprintf(history_pick, sizeof(history_pick), "%s", history_rows[row].name);
+        }
+      }
+      else
+      {
+        history_pick[0] = '\0';
+      }
+      dirty = true;
+      return;
+    }
+    if (history_pick[0] != '\0')
+    {
+      history_pick[0] = '\0';
+      dirty = true;
+    }
+    return;
+  }
+  if (page == PAGE_SETTINGS)
+  {
+    if (y >= BUTTON_Y && y < BUTTON_Y + BUTTON_H)
     {
       if (x < SCREEN_WIDTH / 2)
       {
         oarlock_choice = -1;
         last_sample_ms = 0;
-        page = 0;
-        pan_px = 0;
-        animating = false;
+        show_home();
         unpair_pending = true;
 #if !defined(SCREEN_SIM)
         screen_release_store(true);
@@ -1137,24 +1667,15 @@ static void on_tap(int x, int y)
     }
     return;
   }
-  if (page != 0)
+  if (page != PAGE_HOME)
   {
-    return;
-  }
-  if (!show_chart())
-  {
-    if (y >= OARLOCK_Y)
-    {
-      const int row = (y - OARLOCK_Y) / OARLOCK_H;
-      if (row >= 0 && row < oarlock_count)
-      {
-        oarlock_choice = oarlock_choice == row ? -1 : row;
-        dirty = true;
-      }
-    }
     return;
   }
   if (y < TOP_H)
+  {
+    return;
+  }
+  if (y >= BUTTON_Y && y < BUTTON_Y + BUTTON_H)
   {
     return;
   }
@@ -1163,7 +1684,7 @@ static void on_tap(int x, int y)
     cycle_graph();
     return;
   }
-  const int body = FOOT_Y - TOP_H;
+  const int body = BUTTON_Y - TOP_H;
   int slot = ((y - TOP_H) * 3) / body;
   if (slot < 0)
   {
@@ -1236,6 +1757,59 @@ static void step_anim()
   dirty = true;
 }
 
+static void on_record_hold()
+{
+  if (rec_state == REC_IDLE)
+  {
+    return;
+  }
+  session_log_stop();
+  rec_state = REC_IDLE;
+  dirty = true;
+}
+
+static void on_record_tap()
+{
+  if (rec_state == REC_IDLE)
+  {
+    const char *id = screen_pairing_id();
+    if (std::strlen(id) != 8)
+    {
+      id = screen_id();
+    }
+    if (!session_log_start(id))
+    {
+      return;
+    }
+    rec_state = REC_RUN;
+  }
+  else if (rec_state == REC_RUN)
+  {
+    session_log_pause();
+    rec_state = REC_PAUSE;
+  }
+  else
+  {
+    session_log_resume();
+    rec_state = REC_RUN;
+  }
+  dirty = true;
+}
+
+static void service_record_hold()
+{
+  if (!record_arm || record_fired || rec_state == REC_IDLE)
+  {
+    return;
+  }
+  if (millis() - record_ms < RECORD_HOLD_MS)
+  {
+    return;
+  }
+  record_fired = true;
+  on_record_hold();
+}
+
 static void pointer(int x, int y, int phase)
 {
   if (x < 0)
@@ -1284,7 +1858,15 @@ static void pointer(int x, int y, int phase)
     touching = true;
     origin_x = touch_x = x;
     origin_y = touch_y = y;
-    page = -pan_px < SCREEN_WIDTH / 2 ? 0 : 1;
+    const bool was_animating = animating;
+    page = nearest_page(pan_px);
+    const bool aligned = pan_px == -page * SCREEN_WIDTH;
+    record_arm = show_chart() && aligned && !was_animating && page == PAGE_HOME && x >= BUTTON_X && x < BUTTON_X + RECORD_W &&
+                 y >= BUTTON_Y && y < BUTTON_Y + BUTTON_H;
+    history_scroll_arm = show_chart() && aligned && page == PAGE_HISTORY && y >= ROW_TOP && y < BUTTON_Y;
+    history_grab = history_shift;
+    record_fired = false;
+    record_ms = millis();
     grab_pan = pan_px;
     drag_page = false;
     drag_other = false;
@@ -1306,6 +1888,22 @@ static void pointer(int x, int y, int phase)
   const int ady = dy < 0 ? -dy : dy;
   if (phase != 2)
   {
+    if (record_arm)
+    {
+      if (adx > 18 || ady > 18)
+      {
+        record_arm = false;
+      }
+      else if (!record_fired && rec_state != REC_IDLE && millis() - record_ms >= RECORD_HOLD_MS)
+      {
+        record_fired = true;
+        on_record_hold();
+      }
+      if (record_arm)
+      {
+        return;
+      }
+    }
     const uint32_t now = millis();
     const uint32_t dt = now - vel_mark_ms;
     if (dt > 0 && dt < 80)
@@ -1335,9 +1933,47 @@ static void pointer(int x, int y, int phase)
         dirty = true;
       }
     }
+    else if (drag_other && history_scroll_arm)
+    {
+      int max_shift = history_count * ROW_H - history_view_h();
+      if (max_shift < 0)
+      {
+        max_shift = 0;
+      }
+      int next = history_grab - dy;
+      if (next < 0)
+      {
+        next = 0;
+      }
+      if (next > max_shift)
+      {
+        next = max_shift;
+      }
+      if (next != history_shift)
+      {
+        history_shift = next;
+        dirty = true;
+      }
+    }
     return;
   }
   touching = false;
+  if (record_arm || record_fired)
+  {
+    const bool held = record_arm && !record_fired && rec_state != REC_IDLE && millis() - record_ms >= RECORD_HOLD_MS;
+    const bool tap = record_arm && !record_fired && !held && adx < 18 && ady < 18;
+    record_arm = false;
+    record_fired = false;
+    if (held)
+    {
+      on_record_hold();
+    }
+    else if (tap)
+    {
+      on_record_tap();
+    }
+    return;
+  }
   if (drag_page)
   {
     if (millis() - vel_mark_ms > 80)
@@ -1358,9 +1994,12 @@ static void pointer(int x, int y, int phase)
       target = page + 1;
     }
     start_anim(target);
+    history_scroll_arm = false;
     return;
   }
-  if (adx < 18 && ady < 18)
+  const bool scrolled = history_scroll_arm && ady >= 12;
+  history_scroll_arm = false;
+  if (!scrolled && adx < 18 && ady < 18)
   {
     on_tap(touch_x, touch_y);
   }
@@ -1613,9 +2252,7 @@ void screen_set_pair(bool on, int seat, const char *boat, const char *team)
   std::snprintf(paired_team, sizeof(paired_team), "%s", next_team);
   if ((became || !on) && last_sample_ms == 0)
   {
-    page = 0;
-    pan_px = 0;
-    animating = false;
+    show_home();
   }
   dirty = true;
 #if !defined(SCREEN_SIM)
@@ -1702,6 +2339,7 @@ void screen_poll()
 #else
   touch_hardware();
 #endif
+  service_record_hold();
   consider_sleep();
 }
 
@@ -1717,10 +2355,10 @@ void screen_note_sample()
   const bool first = last_sample_ms == 0;
   last_sample_ms = now;
   static uint32_t last_draw = 0;
-  if (first || now - last_draw >= 200)
+  if (first || now - last_draw >= GRAPH_FRAME_MS)
   {
     last_draw = now;
-    dirty = true;
+    live_dirty = true;
   }
   if (panel_off && !powered_off)
   {
@@ -1735,6 +2373,7 @@ void screen_draw()
     dirty = false;
     return;
   }
+  sync_history();
   int hour = 0;
   int minute = 0;
   clock_now(&hour, &minute);
@@ -1747,11 +2386,22 @@ void screen_draw()
     dirty = true;
   }
   step_anim();
-  if (!dirty)
+  if (!dirty && !live_dirty)
   {
     return;
   }
-  paint();
+  const uint32_t paint_started = micros();
+  if (dirty || !paint_live())
+  {
+    paint();
+  }
+  else
+  {
+    live_dirty = false;
+  }
+#if !defined(SCREEN_SIM)
+  session_log_note_paint(static_cast<uint32_t>(micros() - paint_started));
+#endif
 }
 
 #if defined(SCREEN_SIM)

@@ -27,6 +27,7 @@ static char saved_url[96] = "";
 static char ws_host[64] = "";
 static char ws_path[64] = "/api/screen-link";
 static uint16_t ws_port = 80;
+static bool ws_secure = false;
 
 static bool want_dashboard = false;
 static uint32_t dashboard_since = 0;
@@ -36,6 +37,8 @@ static volatile bool has_pending = false;
 static WiFiClient client;
 static bool ws_open = false;
 static bool sent_state = false;
+static volatile bool resend_state = false;
+static char link_device[33] = "";
 static bool sent_paired = false;
 static int sent_seat = -1;
 static char sent_boat[81] = "";
@@ -94,11 +97,30 @@ static void set_status(const char *text)
 
 static bool parse_ws_url(const char *url)
 {
-  if (std::strncmp(url, "ws://", 5) != 0)
+  const char *host = nullptr;
+  bool secure = false;
+  if (std::strncmp(url, "wss://", 6) == 0)
+  {
+    host = url + 6;
+    secure = true;
+  }
+  else if (std::strncmp(url, "https://", 8) == 0)
+  {
+    host = url + 8;
+    secure = true;
+  }
+  else if (std::strncmp(url, "ws://", 5) == 0)
+  {
+    host = url + 5;
+  }
+  else if (std::strncmp(url, "http://", 7) == 0)
+  {
+    host = url + 7;
+  }
+  else
   {
     return false;
   }
-  const char *host = url + 5;
   const char *slash = std::strchr(host, '/');
   const char *colon = std::strchr(host, ':');
   if (colon && slash && colon > slash)
@@ -126,12 +148,13 @@ static bool parse_ws_url(const char *url)
     }
     std::memcpy(host_only, host, n);
     host_only[n] = '\0';
-    ws_port = 80;
+    ws_port = secure ? 443 : 80;
   }
   if (ws_port == 0)
   {
     return false;
   }
+  ws_secure = secure;
   std::snprintf(ws_host, sizeof(ws_host), "%s", host_only);
   if (slash && slash[1])
   {
@@ -222,6 +245,8 @@ static const char *link_id()
   }
   return screen_id();
 }
+
+static void refresh_device();
 
 static void publish_advertising()
 {
@@ -603,6 +628,11 @@ static void socket_poll()
     last_ping = now;
   }
   consume_frames();
+  if (resend_state)
+  {
+    resend_state = false;
+    sent_state = false;
+  }
   char ip[16];
   lan_ip(ip, sizeof(ip));
   if (!sent_state || sent_paired != screen_is_paired() || sent_seat != screen_paired_seat() ||
@@ -704,6 +734,7 @@ void screen_link_pause()
 void screen_link_poll()
 {
   apply_pending();
+  refresh_device();
   publish_advertising();
   static uint32_t last_adv = 0;
   const uint32_t now = millis();
@@ -742,6 +773,57 @@ bool screen_link_using_dashboard()
   return want_dashboard;
 }
 
+bool screen_link_connected()
+{
+  if (!ws_open)
+  {
+    return false;
+  }
+  char ip[16];
+  lan_ip(ip, sizeof(ip));
+  return ip[0] != '\0';
+}
+
+void screen_link_nudge()
+{
+  resend_state = true;
+}
+
+void screen_link_device(char *out, size_t cap)
+{
+  if (!out || cap == 0)
+  {
+    return;
+  }
+  std::snprintf(out, cap, "%s", link_device);
+}
+
+static void refresh_device()
+{
+  static bool was_on = false;
+  static uint32_t last = 0;
+  const bool on = screen_link_connected();
+  const uint32_t now = millis();
+  if (on == was_on && now - last < 1000)
+  {
+    return;
+  }
+  was_on = on;
+  last = now;
+  if (!on)
+  {
+    link_device[0] = '\0';
+    return;
+  }
+  const String ssid = WiFi.SSID();
+  if (ssid.length() > 0)
+  {
+    std::snprintf(link_device, sizeof(link_device), "%s", ssid.c_str());
+    return;
+  }
+  std::snprintf(link_device, sizeof(link_device), "%s", saved_ssid);
+}
+
 bool screen_link_target(char *host, size_t host_n, uint16_t *port)
 {
   if (!host || host_n == 0 || !port || !want_dashboard || WiFi.status() != WL_CONNECTED || ws_host[0] == '\0' || ws_port == 0)
@@ -750,5 +832,17 @@ bool screen_link_target(char *host, size_t host_n, uint16_t *port)
   }
   std::snprintf(host, host_n, "%s", ws_host);
   *port = ws_port;
+  return true;
+}
+
+bool screen_link_receive_host(char *host, size_t host_n, uint16_t *port, bool *secure)
+{
+  if (!host || host_n == 0 || !port || !secure || WiFi.status() != WL_CONNECTED || ws_host[0] == '\0' || ws_port == 0)
+  {
+    return false;
+  }
+  std::snprintf(host, host_n, "%s", ws_host);
+  *port = ws_port;
+  *secure = ws_secure;
   return true;
 }

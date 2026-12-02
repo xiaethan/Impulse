@@ -53,17 +53,24 @@ export function readCookie(req: Request, name: string) {
   return undefined;
 }
 
+function cookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: process.env.VERCEL === "1",
+    path: "/",
+  };
+}
+
 export function setSessionCookie(res: Response, token: string) {
   res.cookie(cookieName, token, {
-    httpOnly: true,
-    sameSite: "lax",
-    path: "/",
+    ...cookieOptions(),
     maxAge: sessionDays * 24 * 60 * 60 * 1000,
   });
 }
 
 export function clearSessionCookie(res: Response) {
-  res.clearCookie(cookieName, { path: "/" });
+  res.clearCookie(cookieName, cookieOptions());
 }
 
 export async function createSession(userId: string) {

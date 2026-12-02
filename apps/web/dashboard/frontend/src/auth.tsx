@@ -12,6 +12,7 @@ type Team = {
   name: string | null;
   location: string | null;
   memberCount: number;
+  logoUrl: string | null;
 };
 
 export type Account = {
@@ -19,6 +20,7 @@ export type Account = {
   email: string;
   username: string | null;
   role: Role | null;
+  photoUrl: string | null;
   team: Team | null;
 };
 
@@ -84,7 +86,7 @@ function passwordStrength(password: string): "Weak" | "Fair" | "Strong" {
   return "Weak";
 }
 
-const emptyAccount: Account = { userId: "", email: "", username: null, role: null, team: null };
+const emptyAccount: Account = { userId: "", email: "", username: null, role: null, photoUrl: null, team: null };
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const [status, setStatus] = useState<"loading" | "anon" | "in">("loading");

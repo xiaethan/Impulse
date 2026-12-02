@@ -14,9 +14,19 @@ if (process.env.PGPASSWORD) {
   localConfig.password = process.env.PGPASSWORD;
 }
 
-export const pool = new pg.Pool(
-  process.env.DATABASE_URL ? { connectionString: process.env.DATABASE_URL } : localConfig,
-);
+function remoteConfig(connectionString: string): pg.PoolConfig {
+  const url = new URL(connectionString);
+  const sslMode = url.searchParams.get("sslmode");
+  url.searchParams.delete("sslmode");
+  const requireSsl =
+    process.env.DATABASE_SSL === "require" || sslMode === "require" || sslMode === "prefer" || sslMode === "verify-ca";
+  return {
+    connectionString: url.toString(),
+    ssl: requireSsl ? { rejectUnauthorized: false } : undefined,
+  };
+}
+
+export const pool = new pg.Pool(process.env.DATABASE_URL ? remoteConfig(process.env.DATABASE_URL) : localConfig);
 
 export async function migrate() {
   await pool.query(`
@@ -54,6 +64,7 @@ export async function migrate() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS username text;
     CREATE UNIQUE INDEX IF NOT EXISTS users_username_key ON users (username);
 
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS photo_key text;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS role text;
     ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
     ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IS NULL OR role IN ('athlete', 'coach'));
@@ -67,6 +78,7 @@ export async function migrate() {
 
     ALTER TABLE teams ADD COLUMN IF NOT EXISTS name text;
     ALTER TABLE teams ADD COLUMN IF NOT EXISTS location text;
+    ALTER TABLE teams ADD COLUMN IF NOT EXISTS logo_key text;
 
     ALTER TABLE users ADD COLUMN IF NOT EXISTS team_id uuid REFERENCES teams (id) ON DELETE SET NULL;
 
@@ -155,8 +167,6 @@ export async function migrate() {
     EXCEPTION
       WHEN duplicate_object THEN NULL;
     END $$;
-
-    DROP TABLE IF EXISTS raw_sensor_data;
 
     -- One row per oarlock sample, 20 Hz, before any stroke is computed.
     -- angle is degrees from square: negative at the catch, positive at the finish.
