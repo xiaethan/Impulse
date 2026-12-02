@@ -38,6 +38,22 @@ type AuthResponse = {
   delivery?: Delivery;
 };
 
+async function readBody(response: Response): Promise<AuthResponse> {
+  const text = await response.text();
+  if (!text) {
+    return { error: response.ok ? "" : "The server returned an empty response." };
+  }
+  try {
+    const body = JSON.parse(text) as AuthResponse;
+    if (!response.ok && !body.error) {
+      return { error: text.slice(0, 200) };
+    }
+    return body;
+  } catch {
+    return { error: text.replace(/\s+/g, " ").slice(0, 200) };
+  }
+}
+
 const AuthContext = createContext<AuthValue | null>(null);
 
 const specialCharacter = /[^A-Za-z0-9]/;
@@ -289,9 +305,9 @@ function LoginPage({ onSuccess }: { onSuccess: () => void }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email, password }),
       });
-      const body = (await response.json()) as AuthResponse;
-      if (!response.ok) {
-        setError(body.error ?? "Could not sign in.");
+      const body = await readBody(response);
+      if (!response.ok || body.error) {
+        setError(body.error || "Could not sign in.");
         return;
       }
       if (body.status === "verify" && body.email) {
@@ -304,8 +320,8 @@ function LoginPage({ onSuccess }: { onSuccess: () => void }) {
         return;
       }
       onSuccess();
-    } catch {
-      setError("The server is unavailable. Check that the API and PostgreSQL are running.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "The server is unavailable. Check that the API and PostgreSQL are running.");
     } finally {
       setSubmitting(false);
     }

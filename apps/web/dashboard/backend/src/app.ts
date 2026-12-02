@@ -26,11 +26,22 @@ registerPhotos(app);
 registerTelemetry(app);
 registerOarlock(app);
 
-export const ready = (async () => {
-  await migrate();
-  if (!process.env.VERCEL) {
-    await seedMockAccounts();
+app.use((error: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) {
+    next(error);
+    return;
   }
+  console.error(error);
+  const message = error instanceof Error ? error.message : "The request failed.";
+  res.status(500).json({ error: message.replace(/postgres(?:ql)?:\/\/\S+/gi, "postgresql://***") });
+});
+
+export const ready = (async () => {
+  if (process.env.VERCEL) {
+    return;
+  }
+  await migrate();
+  await seedMockAccounts();
 })();
 
 export default app;

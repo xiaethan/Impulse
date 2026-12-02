@@ -1,5 +1,8 @@
+import dns from "node:dns";
 import pg from "pg";
 import "./env.js";
+
+dns.setDefaultResultOrder("ipv4first");
 
 // Local development: Postgres.app PostgreSQL 18.
 // DATABASE_URL, when set, is the production or AWS connection and replaces these settings.
@@ -23,6 +26,7 @@ function remoteConfig(connectionString: string): pg.PoolConfig {
   return {
     connectionString: url.toString(),
     ssl: requireSsl ? { rejectUnauthorized: false } : undefined,
+    connectionTimeoutMillis: 8000,
   };
 }
 

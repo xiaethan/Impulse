@@ -4,12 +4,16 @@
   "outputDirectory": "frontend/dist",
   "fluid": true,
   "rewrites": [
-    { "source": "/impulse-receive-data", "destination": "/api" },
+    { "source": "/impulse-receive-data", "destination": "/api/impulse-receive-data" },
+    { "source": "/api/impulse-receive-data", "destination": "/api/impulse-receive-data" },
     { "source": "/api/(.*)", "destination": "/api" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "functions": {
     "api/index.mjs": {
+      "maxDuration": 30
+    },
+    "api/impulse-receive-data.mjs": {
       "maxDuration": 300
     }
   }

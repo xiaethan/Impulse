@@ -1,21 +1,22 @@
-import { createServer } from "node:http";
 import app, { ready } from "../backend/dist/app.js";
-import { attachReceiveSocket } from "../backend/dist/receiveData.js";
 
-const server = createServer((req, res) => {
+function failure(res, error) {
+  console.error(error);
+  if (res.headersSent) {
+    return;
+  }
+  const message = error instanceof Error ? error.message : "The API could not reach the database.";
+  res.statusCode = 500;
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify({ error: message.replace(/postgres(?:ql)?:\/\/\S+/gi, "postgresql://***") }));
+}
+
+export default function handler(req, res) {
   ready
     .then(() => {
       app(req, res);
     })
     .catch((error) => {
-      console.error(error);
-      if (!res.headersSent) {
-        res.statusCode = 500;
-        res.end("The API could not reach the database.");
-      }
+      failure(res, error);
     });
-});
-
-attachReceiveSocket(server);
-
-export default server;
+}
