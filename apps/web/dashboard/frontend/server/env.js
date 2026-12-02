@@ -28,6 +28,7 @@ function loadEnvFile(file) {
 }
 loadEnvFile(resolve(here, "../.env"));
 loadEnvFile(resolve(here, "../../.env"));
+loadEnvFile(resolve(here, "../../backend/.env"));
 loadEnvFile(resolve(here, "../../../backend/.env"));
 export function appUrl() {
     if (process.env.APP_URL) {

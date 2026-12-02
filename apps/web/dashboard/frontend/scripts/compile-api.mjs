@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const frontend = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const backend = resolve(frontend, "../backend");
-const outDir = resolve(frontend, "api/lib");
+const outDir = resolve(frontend, "server");
 const serveJs = resolve(outDir, "serve.js");
 const tsconfig = resolve(backend, "tsconfig.json");
 

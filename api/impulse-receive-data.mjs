@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { attachReceiveSocket } from "../apps/web/dashboard/frontend/api/lib/receiveData.js";
+import { attachReceiveSocket } from "../apps/web/dashboard/frontend/server/receiveData.js";
 
 const server = createServer((req, res) => {
   res.statusCode = 426;

@@ -1,3 +1,3 @@
-import { handleRequest } from "../frontend/api/lib/serve.js";
+import { handleRequest } from "../frontend/server/serve.js";
 
 export default handleRequest;
