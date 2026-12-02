@@ -3,15 +3,26 @@ function publicError(error) {
     const message = error instanceof Error ? error.message : "The API could not reach the database.";
     return message.replace(/postgres(?:ql)?:\/\/\S+/gi, "postgresql://***");
 }
-export function handleRequest(req, res) {
-    const raw = req.url ?? "/";
+function routedUrl(raw) {
     const splitAt = raw.indexOf("?");
     const path = splitAt === -1 ? raw : raw.slice(0, splitAt);
-    const query = splitAt === -1 ? "" : raw.slice(splitAt);
+    const params = new URLSearchParams(splitAt === -1 ? "" : raw.slice(splitAt + 1));
+    const routed = params.get("__path");
+    if (routed) {
+        params.delete("__path");
+        const rest = params.toString();
+        const suffix = routed.replace(/^\/+/, "");
+        return `/api/${suffix}${rest ? `?${rest}` : ""}`;
+    }
     if (path !== "/api" && !path.startsWith("/api/")) {
         const suffix = path.startsWith("/") ? path : `/${path}`;
-        req.url = `/api${suffix}${query}`;
+        const query = splitAt === -1 ? "" : raw.slice(splitAt);
+        return `/api${suffix}${query}`;
     }
+    return raw;
+}
+export function handleRequest(req, res) {
+    req.url = routedUrl(req.url ?? "/");
     return ready
         .then(() => new Promise((resolve, reject) => {
         res.on("finish", () => resolve());

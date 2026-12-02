@@ -5,10 +5,11 @@
   "fluid": true,
   "rewrites": [
     { "source": "/impulse-receive-data", "destination": "/api/impulse-receive-data" },
+    { "source": "/api/:path*", "destination": "/api?__path=:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ],
   "functions": {
-    "api/[[...path]].mjs": {
+    "api/index.mjs": {
       "maxDuration": 30
     },
     "api/impulse-receive-data.mjs": {
